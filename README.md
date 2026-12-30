@@ -16,7 +16,7 @@ Client → WebDAV (upload audio) → POST /api/v1/jobs → NATS JetStream
          Consumer finalizes: merge → Output (JSON/SRT/VTT)
 ```
 
-Each stage runs on a generic `pherb-worker` binary (Zig) that can be deployed anywhere — separate jails, remote GPU hosts, etc. Workers subscribe to NATS, run a configured command, and report back.
+Each stage runs on a generic `pherb-worker` binary (Zig) that can be deployed anywhere — separate jails, remote GPU hosts, etc. Workers take messages from NATS, run a configured command, and report back.
 
 ## Components
 
@@ -44,7 +44,7 @@ cp config/settings.ini.sample config/settings.ini
 
 # 2. Create a worker config
 cp config/worker.conf.sample /usr/local/etc/pherb/worker.conf
-# Edit [stages] section with the commands for this worker
+# Edit the [stage] section: one worker process runs one stage
 
 # 3. Start the consumer daemon
 php bin/pherb-consumer

@@ -235,9 +235,23 @@ All services monitored via monit (`/usr/local/etc/monit.d/`):
    jexec pherb service pherb_consumer start
    ```
 
-Upgrade to versions with `schema/003_stage_message.sql` while no job is running, and restart the
-consumer before using the new API: the consumer applies the migration at startup, and the API
-needs its columns.
+## Upgrading from 0.5 to 0.8
+
+The consumer, the API and all workers must change together: 0.8 sends stages on other subjects
+and the workers read another configuration format.
+
+1. Wait until no job runs. Close or accept jobs left in `processing`: 0.8 resumes them.
+2. Stop the API, the consumer and all workers.
+3. Upgrade the packages.
+4. Replace `[stages]` in each `worker.conf` with one `[stage]` section, see
+   `worker.conf.sample`. A worker runs one stage; use one process for each stage.
+5. Install `examples/pherb-align.py`. Older versions fail on punctuation and digits.
+6. Start the consumer. It applies migration 003 and adds the new subjects to the `PHERB` stream,
+   which is kept.
+7. Start the workers, then the API. The API needs the columns of migration 003.
+
+To go back, stop everything, reinstall the 0.5 packages and restore the old `worker.conf` files.
+0.5 works with the changed database and stream.
 
 ## Tests
 
