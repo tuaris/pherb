@@ -113,6 +113,23 @@ $api->get('/metrics', function($req, $res) use ($jobStore) {
     exit;
 });
 
+/**
+ * Tell the consumer about a queued job. If this fails the job is still processed: the
+ * consumer regularly looks for queued jobs in the database.
+ */
+function pherb_publish_job(string $host, int $port, array $job): bool
+{
+    try {
+        $stream = \Pherb\JetStream::connect($host, $port, 'pherb-api');
+        $stream->publish('pherb.jobs.transcribe', ['job_id' => $job['id']], "{$job['id']}:{$job['attempt']}:job");
+        $stream->disconnect();
+        return true;
+    } catch (\Throwable $e) {
+        error_log("[{$job['id']}] Publishing the job failed: " . $e->getMessage());
+        return false;
+    }
+}
+
 // Submit a new transcription job
 $api->post('/jobs', function($req, $res) use ($jobStore, $natsHost, $natsPort, $audioBasePath) {
     $body = $req->getJsonBody() ?? [];
@@ -145,27 +162,7 @@ $api->post('/jobs', function($req, $res) use ($jobStore, $natsHost, $natsPort, $
     $jobId = JobStore::generateId();
     $job = $jobStore->create($jobId, $audioFile, $options, $callbackUrl);
 
-    // Publish to NATS JetStream
-    $published = false;
-    try {
-        $natsPayload = json_encode([
-            'job_id' => $jobId,
-            'audio_path' => $audioFile,
-            'options' => $options,
-        ]);
-
-        $natsConfig = new \Basis\Nats\Configuration(
-            host: $natsHost,
-            port: (int)$natsPort,
-            timeout: 5.0,
-        );
-        $natsClient = new \Basis\Nats\Client($natsConfig);
-        $natsClient->publish('pherb.jobs.transcribe', $natsPayload);
-        $natsClient->disconnect();
-        $published = true;
-    } catch (\Throwable $e) {
-        // NATS publish failed — job is in DB, consumer will pick up on retry
-    }
+    $published = pherb_publish_job($natsHost, (int)$natsPort, $jobStore->get($jobId));
 
     $res->json([
         'job_id' => $jobId,
@@ -232,29 +229,7 @@ $api->post('/jobs/{id}/retry', function($req, $res) use ($jobStore, $natsHost, $
         return;
     }
 
-    // Re-publish to NATS — the consumer's dispatchJob will detect
-    // existing intermediate outputs and resume from the failed stage
-    $options = is_array($job['options']) ? $job['options'] : (json_decode($job['options'] ?? '{}', true) ?: []);
-    $published = false;
-    try {
-        $natsPayload = json_encode([
-            'job_id' => $id,
-            'audio_path' => $job['audio_path'],
-            'options' => $options,
-        ]);
-
-        $natsConfig = new \Basis\Nats\Configuration(
-            host: $natsHost,
-            port: (int)$natsPort,
-            timeout: 5.0,
-        );
-        $natsClient = new \Basis\Nats\Client($natsConfig);
-        $natsClient->publish('pherb.jobs.transcribe', $natsPayload);
-        $natsClient->disconnect();
-        $published = true;
-    } catch (\Throwable $e) {
-        // NATS publish failed
-    }
+    $published = pherb_publish_job($natsHost, (int)$natsPort, $jobStore->get($id));
 
     $res->json([
         'job_id' => $id,

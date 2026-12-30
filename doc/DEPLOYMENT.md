@@ -61,7 +61,8 @@ NFS-mounted shared storage.
 ## NATS Subjects
 
 All subjects are captured by the PHERB JetStream stream. Workers use pull
-consumers for at-most-once delivery with competing consumer load balancing.
+consumers with competing consumer load balancing. Delivery is at least once: a
+stage runs again if its worker dies or is stopped while the command runs.
 
 | Subject | Purpose |
 |---------|---------|
@@ -79,7 +80,7 @@ consumers for at-most-once delivery with competing consumer load balancing.
 |---|---|---|---|
 | `pherb-jobs` | `pherb.jobs.transcribe` | 120s | Orchestrator pulls new jobs |
 | `pherb-stage-convert` | `pherb.stage.convert` | 60s | Convert workers compete |
-| `pherb-stage-whisper` | `pherb.stage.whisper` | 3600s | Whisper workers compete |
+| `pherb-stage-whisper` | `pherb.stage.whisper` | 300s | Whisper workers compete |
 | `pherb-stage-pyannote` | `pherb.stage.pyannote` | 300s | Pyannote workers compete |
 | `pherb-stage-align` | `pherb.stage.align` | 300s | Alignment workers compete |
 | `pherb-stage-deliver` | `pherb.stage.deliver` | 120s | Delivery workers compete |
@@ -94,8 +95,26 @@ consumers for at-most-once delivery with competing consumer load balancing.
 
 **Completion (worker → consumer):**
 ```json
-{"job_id": "abc123", "stage": "whisper", "status": "completed", "output_path": "/data/audio/outputs/abc123.whisper.json"}
+{"job_id": "abc123", "stage": "whisper", "status": "completed", "output_path": "/data/audio/outputs/abc123.whisper.json", "stage_seq": 42}
 ```
+
+`stage_seq` is the stream sequence of the dispatch message the event answers. A failed stage
+has `"status": "failed"` and `"error"` in place of `output_path`.
+
+## Recovery
+
+The jobs table is the record of every job: `current_stage` names the stage it is in and
+`stage_seq` the message it waits for. Every `[recovery] interval` seconds the consumer:
+
+- starts queued jobs whose job message did not arrive,
+- sends the stage message again if a dispatch was interrupted,
+- fails a job whose stage message is no longer waiting or being handled although no event about
+  it is left ("the stage ended without reporting a result"). `POST /jobs/{id}/retry` resumes it
+  at that stage.
+
+A stage whose worker is down keeps waiting. A command that never ends is stopped at the
+worker's `time_limit`. After losing NATS or the database, the consumer reconnects with a delay
+of 1 to 30 seconds and the workers reconnect without a limit.
 
 ## Pipeline Flow
 
@@ -112,7 +131,7 @@ API POST /jobs → JetStream (pherb.jobs.transcribe)
     → Worker publishes pherb.pipeline.completed {stage: "pyannote"}
   → Consumer dispatches pherb.stage.align (if align=true)
     → Worker pulls from pherb-stage-align, runs wav2vec2, writes .align.json
-    → Worker publishes pherb.pipeline.completed {stage: "alignment"}
+    → Worker publishes pherb.pipeline.completed {stage: "align"}
   → Consumer finalizes: merge outputs, format, write result
   → Consumer dispatches pherb.stage.deliver (if delivery config present)
     → Worker pulls from pherb-stage-deliver, routes artifact to destination
@@ -215,6 +234,20 @@ All services monitored via monit (`/usr/local/etc/monit.d/`):
    jexec pherb pkg update && jexec pherb pkg upgrade pherb-consumer
    jexec pherb service pherb_consumer start
    ```
+
+Upgrade to versions with `schema/003_stage_message.sql` while no job is running, and restart the
+consumer before using the new API: the consumer applies the migration at startup, and the API
+needs its columns.
+
+## Tests
+
+The pipeline tests start private NATS, MariaDB, consumer and worker processes, with a script in
+place of the stage commands. They need `nats-server`, `nats`, `mariadbd` and `phpunit`.
+
+```sh
+(cd cmd/pherb-worker && zig build && zig build test)
+tests/run
+```
 
 ## Bootstrap Path Fix
 

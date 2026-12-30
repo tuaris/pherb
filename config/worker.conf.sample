@@ -23,40 +23,46 @@ nats_url = nats://127.0.0.1:4222
 # subject  = JetStream subject to pull from
 # consumer = Durable consumer name (shared across all workers for this stage)
 # command  = Binary path + optional fixed arguments (space-separated)
-# ack_wait = Max processing time in seconds before redelivery (default: 300)
+# ack_wait = Seconds without a sign of life from the worker before the stage is given to
+#            another worker (default: 300). The worker reports in three times per ack_wait
+#            for as long as the command runs, so this does not limit the length of a stage.
+#            An existing durable consumer keeps the value it was created with.
+# time_limit = Seconds after which the command is stopped and the stage fails
+#            (default: 86400, 0 = no limit). Set it well above the longest expected run.
 [stage]
 # subject = pherb.stage.convert
 # consumer = pherb-stage-convert
 # command = /usr/local/bin/ffmpeg
 # ack_wait = 60
+# time_limit = 86400
 
 # --- Example configs for each stage ---
 #
-# Convert (fast — 60s ack_wait):
+# Convert:
 #   subject = pherb.stage.convert
 #   consumer = pherb-stage-convert
 #   command = /usr/local/bin/ffmpeg
 #   ack_wait = 60
 #
-# Whisper (slow — 3600s ack_wait for long audio):
+# Whisper:
 #   subject = pherb.stage.whisper
 #   consumer = pherb-stage-whisper
 #   command = /usr/local/bin/whisper-cli
-#   ack_wait = 3600
+#   ack_wait = 300
 #
-# Pyannote (medium — 300s):
+# Pyannote:
 #   subject = pherb.stage.pyannote
 #   consumer = pherb-stage-pyannote
 #   command = /usr/local/bin/python3.11 /usr/local/libexec/pherb/pherb-diarize.py
 #   ack_wait = 300
 #
-# Alignment (medium — 300s):
+# Alignment:
 #   subject = pherb.stage.align
 #   consumer = pherb-stage-align
 #   command = /usr/local/bin/python3.11 /usr/local/libexec/pherb/pherb-align.py
 #   ack_wait = 300
 #
-# Delivery (medium — 120s):
+# Delivery:
 #   subject = pherb.stage.deliver
 #   consumer = pherb-stage-deliver
 #   command = /usr/local/libexec/pherb/pherb-deliver

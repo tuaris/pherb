@@ -1,0 +1,35 @@
+#!/bin/sh
+# Stand-in for the commands of all stages.
+# Usage: fake-stage <stage> <the arguments Pherb passes to that stage>
+#
+# The deliver stage copies the artifact. For the others, the input "audio" is a text file: a line
+# "<stage>=<behavior> [value]" selects what the stage does, and "log=<file>" names a file that gets
+# the stage's name on every run, so tests can count runs.
+stage=$1; shift
+if [ "$stage" = deliver ]; then
+	cp "$1" "$1.delivered"
+	exit
+fi
+case $stage in
+convert) in=$3; for out in "$@"; do :; done ;;
+whisper) in=$4; out=$9.json ;;
+*) in=$1; out=$2 ;;
+esac
+log=$(sed -n 's/^log=//p' "$in")
+echo "$stage" >> "$log"
+set -- $(sed -n "s/^$stage=//p" "$in")
+case $1 in
+fail-quotes) printf 'bad "path"\\x\nsecond\tline \377\376 end' >&2; exit 3 ;;
+chatty) dd if=/dev/zero bs=64k count=16 2>/dev/null | tr '\0' 'x' >&2 ;;
+chatty-fail) dd if=/dev/zero bs=64k count=16 2>/dev/null | tr '\0' 'x' >&2; echo "the real reason" >&2; exit 1 ;;
+no-output) exit 0 ;;
+slow) sleep "$2" ;;
+slow-once) [ "$(grep -cx "$stage" "$log")" -gt 1 ] || sleep "$2" ;;
+fail-once) [ "$(grep -cx "$stage" "$log")" -gt 1 ] || exit 1 ;;
+esac
+case $stage in
+convert) cat "$in" > "$out" ;;
+whisper) echo '{"transcription":[{"offsets":{"from":0,"to":900},"text":" hello","tokens":[{"text":" hello","p":0.9,"offsets":{"from":0,"to":900}}]}]}' > "$out" ;;
+pyannote) echo '{"segments":[{"start":0,"end":1,"speaker":"SPEAKER_00"}]}' > "$out" ;;
+align) echo '{"words":[{"word":"hello","start":0.25,"end":0.5}]}' > "$out" ;;
+esac

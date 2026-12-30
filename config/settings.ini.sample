@@ -20,6 +20,10 @@ port = 4222
 audio_path = /data/audio
 output_path = /data/audio/outputs
 
+[recovery]
+; Seconds between checks for jobs that were interrupted or whose stage was lost
+interval = 30
+
 [cleanup]
 ; Delete completed/failed jobs older than this many days
 ttl_days = 7

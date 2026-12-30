@@ -69,25 +69,65 @@ class JobStore
     }
 
     /**
-     * Update the current pipeline stage for a job.
+     * Record that a job enters a stage whose message is not sent yet.
      */
-    public function updateStage(string $id, string $stage): void
+    public function beginStage(string $id, string $stage): void
     {
         $stmt = $this->db->prepare(
-            "UPDATE jobs SET current_stage = :stage WHERE id = :id"
+            "UPDATE jobs SET current_stage = :stage, stage_seq = NULL, stage_at = NOW()
+             WHERE id = :id AND status = 'processing'"
         );
         $stmt->execute(['id' => $id, 'stage' => $stage]);
     }
 
     /**
-     * Reset a failed job back to processing so it can be resumed.
+     * Record the stream sequence of the message the job now waits for.
+     */
+    public function recordStageMessage(string $id, string $stage, int $sequence): void
+    {
+        $stmt = $this->db->prepare(
+            "UPDATE jobs SET stage_seq = :seq WHERE id = :id AND current_stage = :stage AND status = 'processing'"
+        );
+        $stmt->execute(['id' => $id, 'stage' => $stage, 'seq' => $sequence]);
+    }
+
+    /**
+     * Record the result of a job that still has to be delivered.
+     */
+    public function recordResult(string $id, string $resultPath): void
+    {
+        $stmt = $this->db->prepare("UPDATE jobs SET result_path = :result_path WHERE id = :id");
+        $stmt->execute(['id' => $id, 'result_path' => $resultPath]);
+    }
+
+    /**
+     * List the jobs that are not finished, oldest first.
+     *
+     * A processing job is listed only once its stage is older than $graceSeconds, so a
+     * stage that is just being sent is left alone.
+     */
+    public function listUnfinished(int $graceSeconds): array
+    {
+        $stmt = $this->db->prepare(
+            "SELECT id, status, current_stage, stage_seq FROM jobs
+             WHERE status = 'queued' OR (status = 'processing'
+                AND (stage_at IS NULL OR stage_at <= DATE_SUB(NOW(), INTERVAL :grace SECOND)))
+             ORDER BY created_at"
+        );
+        $stmt->execute(['grace' => $graceSeconds]);
+        return $stmt->fetchAll(\PDO::FETCH_ASSOC);
+    }
+
+    /**
+     * Queue a failed job again as a new attempt, so it can be resumed.
      *
      * @return int Number of rows affected (0 if job was not in failed state)
      */
     public function markRetrying(string $id): int
     {
         $stmt = $this->db->prepare(
-            "UPDATE jobs SET status = 'queued', error_message = NULL, completed_at = NULL
+            "UPDATE jobs SET status = 'queued', attempt = attempt + 1, stage_seq = NULL, stage_at = NULL,
+                error_message = NULL, completed_at = NULL
              WHERE id = :id AND status = 'failed'"
         );
         $stmt->execute(['id' => $id]);
@@ -96,41 +136,36 @@ class JobStore
 
     /**
      * Mark a job as completed.
+     *
+     * @return int Number of rows affected (0 if the job was not processing)
      */
-    public function markCompleted(string $id, string $resultPath): void
+    public function markCompleted(string $id, string $resultPath): int
     {
         $stmt = $this->db->prepare(
-            "UPDATE jobs SET status = 'completed', result_path = :result_path, completed_at = NOW() WHERE id = :id"
+            "UPDATE jobs SET status = 'completed', result_path = :result_path, completed_at = NOW()
+             WHERE id = :id AND status = 'processing'"
         );
         $stmt->execute(['id' => $id, 'result_path' => $resultPath]);
-    }
-
-    /**
-     * Mark a job as failed.
-     */
-    public function markFailed(string $id, string $errorMessage): int
-    {
-        $stmt = $this->db->prepare(
-            "UPDATE jobs SET status = 'failed', error_message = :error, completed_at = NOW() WHERE id = :id"
-        );
-        $stmt->execute(['id' => $id, 'error' => $errorMessage]);
         return $stmt->rowCount();
     }
 
     /**
-     * Recover stale jobs stuck in 'processing' state (e.g., consumer crashed).
-     * Marks them as failed if they've been processing longer than the timeout.
+     * Mark a job as failed.
      *
-     * @param int $timeoutMinutes Minutes before a processing job is considered stale
-     * @return int Number of jobs recovered
+     * @param int|null $stageSequence Fail the job only while it waits for this stage message
+     * @return int Number of rows affected (0 if the job was not processing)
      */
-    public function recoverStaleJobs(int $timeoutMinutes = 30): int
+    public function markFailed(string $id, string $errorMessage, ?int $stageSequence = null): int
     {
-        $stmt = $this->db->prepare(
-            "UPDATE jobs SET status = 'failed', error_message = 'Stale: exceeded processing timeout', completed_at = NOW()
-             WHERE status = 'processing' AND started_at < DATE_SUB(NOW(), INTERVAL :timeout MINUTE)"
-        );
-        $stmt->execute(['timeout' => $timeoutMinutes]);
+        $sql = "UPDATE jobs SET status = 'failed', error_message = :error, completed_at = NOW()
+                WHERE id = :id AND status = 'processing'";
+        $params = ['id' => $id, 'error' => $errorMessage];
+        if ($stageSequence !== null) {
+            $sql .= " AND stage_seq = :seq";
+            $params['seq'] = $stageSequence;
+        }
+        $stmt = $this->db->prepare($sql);
+        $stmt->execute($params);
         return $stmt->rowCount();
     }
 

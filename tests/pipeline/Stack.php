@@ -1,0 +1,252 @@
+<?php
+/**
+ * A private Pherb installation: NATS, MariaDB, one worker per stage and the consumer.
+ *
+ * Environment:
+ *   PHERB_WORKER_BIN  worker binary (default: the zig-out build of this checkout)
+ *   PHERB_ROOT        checkout whose consumer runs (default: this checkout)
+ *   TMPDIR            parent of the working directory
+ */
+final class Stack
+{
+    public const ACK_WAIT_S = 3;
+    public const TIME_LIMIT_S = 8;
+    public const STAGES = ['convert', 'whisper', 'pyannote', 'align', 'deliver'];
+
+    public readonly string $dir;
+    public readonly int $natsPort;
+    public readonly int $natsHttpPort;
+    public readonly int $dbPort;
+    public readonly int $apiPort;
+    public PDO $db;
+    /** @var array<string, resource> */
+    private array $processes = [];
+    private string $root;
+    private string $workerBin;
+
+    public function __construct()
+    {
+        $this->root = getenv('PHERB_ROOT') ?: dirname(__DIR__, 2);
+        $this->workerBin = getenv('PHERB_WORKER_BIN') ?: dirname(__DIR__, 2) . '/cmd/pherb-worker/zig-out/bin/pherb-worker';
+        if (!is_executable($this->workerBin)) {
+            throw new RuntimeException("Worker binary not found: {$this->workerBin}. Run 'zig build' in cmd/pherb-worker.");
+        }
+        $this->dir = sys_get_temp_dir() . '/pherb-test-' . getmypid();
+        mkdir("{$this->dir}/audio/outputs", 0755, true);
+        mkdir("{$this->dir}/conf");
+        mkdir("{$this->dir}/tmp");
+        [$this->natsPort, $this->natsHttpPort, $this->dbPort, $this->apiPort] = self::freePorts(4);
+    }
+
+    public function start(): void
+    {
+        $this->run("mariadb-install-db --no-defaults --auth-root-authentication-method=normal --skip-test-db --datadir={$this->dir}/db --tmpdir={$this->dir}/tmp");
+        $this->startDatabase();
+        $this->startNats();
+        $root = $this->connectDatabase('root', '', null);
+        $root->exec("CREATE DATABASE pherb; CREATE USER pherb@'127.0.0.1' IDENTIFIED BY 'test'; GRANT ALL ON pherb.* TO pherb@'127.0.0.1'; CREATE USER pherb@localhost IDENTIFIED BY 'test'; GRANT ALL ON pherb.* TO pherb@localhost");
+        $this->db = $this->connectDatabase('pherb', 'test', 'pherb');
+        $this->startConsumer();
+        self::until(fn () => str_contains($this->log('consumer'), 'Connected to NATS'), 15, 'the consumer');
+        foreach (self::STAGES as $stage) {
+            $this->startWorker($stage);
+        }
+        self::until(function () {
+            foreach (self::STAGES as $stage) {
+                if (!str_contains($this->log("worker-{$stage}"), 'waiting for jobs')) return false;
+            }
+            return true;
+        }, 15, 'the workers');
+    }
+
+    public function startDatabase(): void
+    {
+        $this->spawn('mariadb', ['/usr/local/libexec/mariadbd', '--no-defaults', "--datadir={$this->dir}/db", "--tmpdir={$this->dir}/tmp", "--socket={$this->dir}/db.sock",
+            "--port={$this->dbPort}", '--bind-address=127.0.0.1', '--innodb-flush-log-at-trx-commit=0', "--pid-file={$this->dir}/db.pid"]);
+    }
+
+    public function connectDatabase(string $user, string $password, ?string $database): PDO
+    {
+        return self::until(function () use ($user, $password, $database) {
+            try {
+                return new PDO("mysql:host=127.0.0.1;port={$this->dbPort}" . ($database ? ";dbname={$database}" : ''), $user, $password,
+                    [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC]);
+            } catch (PDOException) {
+                return null;
+            }
+        }, 30, 'MariaDB');
+    }
+
+    public function startNats(): void
+    {
+        $this->spawn('nats', ['nats-server', '-a', '127.0.0.1', '-p', (string)$this->natsPort, '-m', (string)$this->natsHttpPort, '-js', '-sd', "{$this->dir}/js"]);
+        self::until(fn () => @file_get_contents("http://127.0.0.1:{$this->natsHttpPort}/healthz"), 10, 'NATS');
+    }
+
+    public function startConsumer(): void
+    {
+        $this->spawn('consumer', ['php', "{$this->root}/bin/pherb-consumer"], $this->environment());
+    }
+
+    public function startApi(): void
+    {
+        $this->spawn('api', ['php', '-S', "127.0.0.1:{$this->apiPort}", "{$this->root}/api/index.php"], $this->environment());
+        self::until(fn () => @fsockopen('127.0.0.1', $this->apiPort), 10, 'the API');
+    }
+
+    /** Send a POST request to the API and return the decoded answer. */
+    public function post(string $path, array $body): array
+    {
+        $options = ['method' => 'POST', 'header' => 'Content-Type: application/json', 'content' => json_encode($body), 'ignore_errors' => true];
+        $answer = file_get_contents("http://127.0.0.1:{$this->apiPort}/api/v1{$path}", false, stream_context_create(['http' => $options]));
+        return json_decode($answer, true) ?? throw new RuntimeException("API: {$answer}");
+    }
+
+    private function environment(): array
+    {
+        return [
+            'ENCHILADA_CONF_DIR' => "{$this->dir}/conf", 'HEALTH_FILE' => "{$this->dir}/health",
+            'NATS_HOST' => '127.0.0.1', 'NATS_PORT' => (string)$this->natsPort,
+            'PHERB_DB_HOST' => '127.0.0.1', 'PHERB_DB_PORT' => (string)$this->dbPort, 'PHERB_DB_NAME' => 'pherb',
+            'PHERB_DB_USER' => 'pherb', 'PHERB_DB_PASS' => 'test',
+            'PHERB_AUDIO_PATH' => "{$this->dir}/audio", 'PHERB_OUTPUT_PATH' => "{$this->dir}/audio/outputs",
+            'PHERB_RECOVERY_INTERVAL' => '2',
+        ];
+    }
+
+    public function startWorker(string $stage, string $instance = ''): void
+    {
+        $conf = "{$this->dir}/conf/{$stage}.conf";
+        file_put_contents($conf, "nats_url = nats://127.0.0.1:{$this->natsPort}\n[stage]\nsubject = pherb.stage.{$stage}\n"
+            . "consumer = pherb-stage-{$stage}\ncommand = " . __DIR__ . "/fake-stage {$stage}\nack_wait = " . self::ACK_WAIT_S
+            . "\ntime_limit = " . self::TIME_LIMIT_S . "\n");
+        $this->spawn("worker-{$stage}{$instance}", [$this->workerBin, '-c', $conf]);
+    }
+
+    /** Stop one of this stack's own processes and wait until it is gone. */
+    public function stop(string $name, int $signal = SIGTERM): void
+    {
+        $process = $this->processes[$name] ?? null;
+        if ($process === null) return;
+        unset($this->processes[$name]);
+        proc_terminate($process, $signal);
+        $deadline = microtime(true) + 10;
+        while (proc_get_status($process)['running']) {
+            if (microtime(true) > $deadline) proc_terminate($process, SIGKILL);
+            usleep(20_000);
+        }
+        proc_close($process);
+    }
+
+    public function shutdown(): void
+    {
+        foreach (array_reverse(array_keys($this->processes)) as $name) $this->stop($name);
+        if (!getenv('PHERB_TEST_KEEP')) $this->run('rm -rf ' . escapeshellarg($this->dir));
+    }
+
+    /** Create a job the way the API does. Returns its id. */
+    public function submit(string $behavior, array $options = [], bool $publish = true): string
+    {
+        $id = 'pherb_' . bin2hex(random_bytes(12));
+        $this->writeAudio($id, $behavior);
+        $options += ['diarize' => false];
+        $this->db->prepare("INSERT INTO jobs (id, audio_path, status, options, created_at) VALUES (?, ?, 'queued', ?, NOW())")
+            ->execute([$id, "{$id}.txt", json_encode($options)]);
+        if ($publish) {
+            $this->nats('pub', 'pherb.jobs.transcribe', json_encode(['job_id' => $id, 'audio_path' => "{$id}.txt", 'options' => $options]));
+        }
+        return $id;
+    }
+
+    public function writeAudio(string $name, string $behavior): void
+    {
+        file_put_contents("{$this->dir}/audio/{$name}.txt", "log={$this->dir}/{$name}.runs\n{$behavior}\n");
+    }
+
+    public function job(string $id): array
+    {
+        $statement = $this->db->prepare('SELECT * FROM jobs WHERE id = ?');
+        $statement->execute([$id]);
+        return $statement->fetch();
+    }
+
+    /** Wait until the job is completed or failed, or the time is up. Returns the job either way. */
+    public function settle(string $id, float $seconds): array
+    {
+        $deadline = microtime(true) + $seconds;
+        do {
+            $job = $this->job($id);
+            if (in_array($job['status'], ['completed', 'failed'], true)) break;
+            usleep(50_000);
+        } while (microtime(true) < $deadline);
+        return $job;
+    }
+
+    public function waitForRun(string $id, string $stage): void
+    {
+        self::until(fn () => $this->runs($id, $stage) > 0, 10, "stage {$stage}");
+    }
+
+    public function runs(string $id, string $stage): int
+    {
+        return count(array_keys(explode("\n", (string)@file_get_contents("{$this->dir}/{$id}.runs")), $stage, true));
+    }
+
+    public function nats(string ...$args): string
+    {
+        return $this->run(implode(' ', array_map('escapeshellarg', ['nats', '-s', "nats://127.0.0.1:{$this->natsPort}", ...$args])));
+    }
+
+    public function natsMessagesIn(): int
+    {
+        return json_decode(file_get_contents("http://127.0.0.1:{$this->natsHttpPort}/varz"), true)['in_msgs'];
+    }
+
+    /** Messages a durable consumer still has to deliver or have acknowledged. */
+    public function outstanding(string $consumer): int
+    {
+        $info = json_decode($this->nats('consumer', 'info', 'PHERB', $consumer, '--json'), true);
+        return $info['num_pending'] + $info['num_ack_pending'];
+    }
+
+    public function log(string $name): string
+    {
+        return (string)@file_get_contents("{$this->dir}/{$name}.log");
+    }
+
+    public static function until(callable $ready, float $seconds, string $what): mixed
+    {
+        $deadline = microtime(true) + $seconds;
+        while (!($result = $ready())) {
+            if (microtime(true) > $deadline) throw new RuntimeException("Timed out waiting for {$what}");
+            usleep(50_000);
+        }
+        return $result;
+    }
+
+    private function spawn(string $name, array $command, array $env = []): void
+    {
+        $log = ['file', "{$this->dir}/{$name}.log", 'a'];
+        $process = proc_open($command, [['file', '/dev/null', 'r'], $log, $log], $pipes, $this->dir, $env + getenv());
+        if (!$process) throw new RuntimeException("Cannot start {$name}");
+        $this->processes[$name] = $process;
+    }
+
+    private function run(string $command): string
+    {
+        exec("{$command} 2>&1", $output, $code);
+        if ($code !== 0) throw new RuntimeException("{$command}: exit {$code}\n" . implode("\n", $output));
+        return implode("\n", $output);
+    }
+
+    private static function freePorts(int $count): array
+    {
+        $sockets = $ports = [];
+        for ($i = 0; $i < $count; $i++) {
+            $sockets[$i] = stream_socket_server('tcp://127.0.0.1:0');
+            $ports[$i] = (int)substr(strrchr(stream_socket_get_name($sockets[$i], false), ':'), 1);
+        }
+        array_map('fclose', $sockets);
+        return $ports;
+    }
+}

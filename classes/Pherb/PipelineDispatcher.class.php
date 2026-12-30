@@ -1,9 +1,6 @@
 <?php
 namespace Pherb;
 
-use Basis\Nats\Client as NatsClient;
-use Basis\Nats\Configuration as NatsConfiguration;
-
 /**
  * PipelineDispatcher — Durable dispatch of pipeline stages via NATS JetStream.
  *
@@ -21,6 +18,10 @@ use Basis\Nats\Configuration as NatsConfiguration;
  *   pherb.stage.pyannote  — speaker diarization stage
  *   pherb.stage.align     — forced alignment stage
  *   pherb.stage.deliver   — artifact delivery stage (optional)
+ *
+ * Every method returns the stream sequence of the stored message and throws if it was
+ * not stored. The attempt number tells a retry from a repeated dispatch of the same
+ * attempt, which JetStream drops.
  */
 class PipelineDispatcher
 {
@@ -37,13 +38,13 @@ class PipelineDispatcher
      * Dispatch audio conversion stage (ffmpeg → WAV).
      *
      * @param string $jobId      Job identifier
+     * @param int    $attempt    Attempt number of the job
      * @param string $audioPath  Input audio file path
      * @param string $outputPath Desired output WAV path
      */
-    public function dispatchConvert(string $jobId, string $audioPath, string $outputPath): void
+    public function dispatchConvert(string $jobId, int $attempt, string $audioPath, string $outputPath): int
     {
-        $this->publish('pherb.stage.convert', [
-            'job_id' => $jobId,
+        return $this->publish('convert', $jobId, $attempt, [
             'output_path' => $outputPath,
             'args' => ['-y', '-i', $audioPath, '-ar', '16000', '-ac', '1', $outputPath],
         ]);
@@ -53,6 +54,7 @@ class PipelineDispatcher
      * Dispatch whisper transcription stage.
      *
      * @param string $jobId      Job identifier
+     * @param int    $attempt    Attempt number of the job
      * @param string $audioPath  Input WAV file path
      * @param string $outputPath Desired output JSON path
      * @param string $model      Whisper model name (e.g. "medium.en")
@@ -61,17 +63,17 @@ class PipelineDispatcher
      */
     public function dispatchWhisper(
         string $jobId,
+        int $attempt,
         string $audioPath,
         string $outputPath,
         string $model = 'medium.en',
         string $modelsDir = '/models/whisper',
         int $threads = 8,
-    ): void {
+    ): int {
         $modelPath = rtrim($modelsDir, '/') . "/ggml-{$model}.bin";
         $tmpBase = dirname($outputPath) . "/.tmp_whisper_{$jobId}";
 
-        $this->publish('pherb.stage.whisper', [
-            'job_id' => $jobId,
+        return $this->publish('whisper', $jobId, $attempt, [
             'output_path' => $outputPath,
             'post_rename' => "{$tmpBase}.json",
             'args' => [
@@ -88,13 +90,13 @@ class PipelineDispatcher
      * Dispatch pyannote diarization stage.
      *
      * @param string $jobId      Job identifier
+     * @param int    $attempt    Attempt number of the job
      * @param string $audioPath  Input WAV file path
      * @param string $outputPath Desired output JSON path
      */
-    public function dispatchPyannote(string $jobId, string $audioPath, string $outputPath): void
+    public function dispatchPyannote(string $jobId, int $attempt, string $audioPath, string $outputPath): int
     {
-        $this->publish('pherb.stage.pyannote', [
-            'job_id' => $jobId,
+        return $this->publish('pyannote', $jobId, $attempt, [
             'output_path' => $outputPath,
             'args' => [$audioPath, $outputPath],
         ]);
@@ -104,13 +106,13 @@ class PipelineDispatcher
      * Dispatch wav2vec2 forced alignment stage.
      *
      * @param string $jobId      Job identifier
+     * @param int    $attempt    Attempt number of the job
      * @param string $audioPath  Input WAV file path
      * @param string $outputPath Desired output JSON path
      */
-    public function dispatchAlignment(string $jobId, string $audioPath, string $outputPath): void
+    public function dispatchAlignment(string $jobId, int $attempt, string $audioPath, string $outputPath): int
     {
-        $this->publish('pherb.stage.align', [
-            'job_id' => $jobId,
+        return $this->publish('align', $jobId, $attempt, [
             'output_path' => $outputPath,
             'args' => [$audioPath, $outputPath],
         ]);
@@ -120,29 +122,29 @@ class PipelineDispatcher
      * Dispatch artifact delivery stage (optional).
      *
      * @param string $jobId        Job identifier
+     * @param int    $attempt      Attempt number of the job
      * @param string $artifactPath Path to the finalized artifact
      * @param array  $delivery     Delivery config (method, url, credentials_ref, etc.)
      */
-    public function dispatchDeliver(string $jobId, string $artifactPath, array $delivery): void
+    public function dispatchDeliver(string $jobId, int $attempt, string $artifactPath, array $delivery): int
     {
-        $this->publish('pherb.stage.deliver', [
-            'job_id' => $jobId,
+        return $this->publish('deliver', $jobId, $attempt, [
             'output_path' => $artifactPath,
             'args' => [$artifactPath, json_encode($delivery)],
         ]);
     }
 
-    private function publish(string $subject, array $payload): void
+    private function publish(string $stage, string $jobId, int $attempt, array $request): int
     {
-        $config = new NatsConfiguration(
-            host: $this->natsHost,
-            port: $this->natsPort,
-            timeout: 5.0,
-        );
-
-        $client = new NatsClient($config);
-        $client->setName('pherb-pipeline-dispatcher');
-        $client->publish($subject, json_encode($payload));
-        $client->disconnect();
+        $stream = JetStream::connect($this->natsHost, $this->natsPort, 'pherb-pipeline-dispatcher');
+        try {
+            return $stream->publish(
+                "pherb.stage.{$stage}",
+                ['job_id' => $jobId] + $request,
+                "{$jobId}:{$attempt}:{$stage}",
+            );
+        } finally {
+            $stream->disconnect();
+        }
     }
 }

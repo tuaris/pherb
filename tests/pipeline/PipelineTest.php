@@ -1,0 +1,275 @@
+<?php
+use PHPUnit\Framework\TestCase;
+
+require_once __DIR__ . '/Stack.php';
+
+/**
+ * Every job must end as completed or failed, whatever happens to a stage, a message or a process.
+ */
+final class PipelineTest extends TestCase
+{
+    private static Stack $stack;
+
+    public static function setUpBeforeClass(): void
+    {
+        self::$stack = new Stack();
+        register_shutdown_function(fn () => self::$stack->shutdown());
+        self::$stack->start();
+    }
+
+    public function testPlainJobCompletes(): void
+    {
+        $id = self::$stack->submit('', ['diarize' => true]);
+        $this->assertSame('completed', self::$stack->settle($id, 10)['status']);
+    }
+
+    public function testAlignedJobCompletes(): void
+    {
+        $id = self::$stack->submit('', ['align' => true]);
+        $job = self::$stack->settle($id, 6);
+        $this->assertSame('completed', $job['status']);
+        $result = json_decode(file_get_contents($job['result_path']), true);
+        $this->assertSame(0.25, $result['segments'][0]['words'][0]['start']);
+    }
+
+    public function testFailureTextWithQuotesAndInvalidUtf8IsReported(): void
+    {
+        $id = self::$stack->submit('whisper=fail-quotes');
+        $job = self::$stack->settle($id, 6);
+        $this->assertSame('failed', $job['status']);
+        $this->assertStringContainsString("bad \"path\"\\x\nsecond", $job['error_message']);
+    }
+
+    public function testStageThatWritesMuchErrorOutputCompletes(): void
+    {
+        $id = self::$stack->submit('whisper=chatty');
+        $this->assertSame('completed', self::$stack->settle($id, 6)['status']);
+    }
+
+    public function testFailureReportsTheEndOfTheErrorOutput(): void
+    {
+        $id = self::$stack->submit('whisper=chatty-fail');
+        $job = self::$stack->settle($id, 6);
+        $this->assertSame('failed', $job['status']);
+        $this->assertStringContainsString('the real reason', $job['error_message']);
+    }
+
+    public function testStageWithoutOutputFileFails(): void
+    {
+        $id = self::$stack->submit('whisper=no-output');
+        $job = self::$stack->settle($id, 6);
+        $this->assertSame('failed', $job['status']);
+        $this->assertStringContainsString('output', $job['error_message']);
+    }
+
+    public function testStageLongerThanAckWaitRunsOnce(): void
+    {
+        $id = self::$stack->submit('whisper=slow ' . (Stack::ACK_WAIT_S * 2));
+        $this->assertSame('completed', self::$stack->settle($id, 15)['status']);
+        sleep(1);
+        $this->assertSame(1, self::$stack->runs($id, 'whisper'));
+    }
+
+    public function testStageThatNeverEndsIsStopped(): void
+    {
+        $id = self::$stack->submit('whisper=slow 300');
+        $job = self::$stack->settle($id, Stack::TIME_LIMIT_S + 5);
+        $this->assertSame('failed', $job['status']);
+        $this->assertStringContainsString('time limit', $job['error_message']);
+    }
+
+    public function testQueuedJobWithoutMessageIsPickedUp(): void
+    {
+        $id = self::$stack->submit('', [], publish: false);
+        self::$stack->db->exec("UPDATE jobs SET created_at = NOW() - INTERVAL 5 MINUTE WHERE id = '{$id}'");
+        $this->assertSame('completed', self::$stack->settle($id, 8)['status']);
+    }
+
+    public function testJobInterruptedBeforeItsFirstStageIsPickedUp(): void
+    {
+        $id = self::$stack->submit('', [], publish: false);
+        self::$stack->db->exec("UPDATE jobs SET status = 'processing', started_at = NOW() - INTERVAL 5 MINUTE WHERE id = '{$id}'");
+        $this->assertSame('completed', self::$stack->settle($id, 8)['status']);
+    }
+
+    public function testJobWhoseStageMessageIsLostFails(): void
+    {
+        self::$stack->stop('worker-align');
+        $id = self::$stack->submit('', ['align' => true]);
+        self::$stack->waitForRun($id, 'whisper');
+        Stack::until(fn () => str_starts_with((string)self::$stack->job($id)['current_stage'], 'align'), 5, 'the align dispatch');
+        self::$stack->nats('stream', 'purge', 'PHERB', '--subject=pherb.stage.align', '--force');
+        self::$stack->startWorker('align');
+        $job = self::$stack->settle($id, 10);
+        $this->assertSame('failed', $job['status']);
+        $this->assertStringContainsString('Align', $job['error_message']);
+    }
+
+    public function testJobWaitsForAWorkerThatIsDown(): void
+    {
+        self::$stack->stop('worker-align');
+        $id = self::$stack->submit('', ['align' => true]);
+        $this->assertSame('processing', self::$stack->settle($id, 6)['status'], 'a stage waiting for its worker is not lost');
+        self::$stack->startWorker('align');
+        $this->assertSame('completed', self::$stack->settle($id, 10)['status']);
+    }
+
+    public function testRepeatedEventDoesNotChangeAFinishedJob(): void
+    {
+        $id = self::$stack->submit('');
+        $this->assertSame('completed', self::$stack->settle($id, 6)['status']);
+        foreach (['convert', 'whisper'] as $stage) {
+            self::$stack->nats('pub', 'pherb.pipeline.completed',
+                json_encode(['job_id' => $id, 'stage' => $stage, 'status' => 'completed', 'output_path' => '/x']));
+        }
+        self::$stack->nats('pub', 'pherb.pipeline.completed',
+            json_encode(['job_id' => $id, 'stage' => 'whisper', 'status' => 'failed', 'error' => 'late']));
+        sleep(2);
+        $this->assertSame('completed', self::$stack->job($id)['status']);
+        $this->assertSame(1, self::$stack->runs($id, 'whisper'));
+    }
+
+    public function testEventOfAnEarlierAttemptIsIgnored(): void
+    {
+        $id = self::$stack->submit('whisper=slow 3');
+        self::$stack->waitForRun($id, 'whisper');
+        $earlier = (int)self::$stack->job($id)['stage_seq'] - 1;
+        self::$stack->nats('pub', 'pherb.pipeline.completed',
+            json_encode(['job_id' => $id, 'stage' => 'whisper', 'status' => 'failed', 'error' => 'late', 'stage_seq' => $earlier]));
+        $this->assertSame('completed', self::$stack->settle($id, 10)['status']);
+    }
+
+    public function testUnreadableEventIsSkipped(): void
+    {
+        self::$stack->nats('pub', 'pherb.pipeline.completed', 'not json');
+        self::$stack->nats('pub', 'pherb.stage.whisper', '["not an object"]');
+        self::$stack->nats('pub', 'pherb.jobs.transcribe', '"text"');
+        $id = self::$stack->submit('');
+        $this->assertSame('completed', self::$stack->settle($id, 6)['status']);
+    }
+
+    public function testJobSurvivesAConsumerCrash(): void
+    {
+        $id = self::$stack->submit('whisper=slow 2');
+        self::$stack->waitForRun($id, 'whisper');
+        self::$stack->stop('consumer', SIGKILL);
+        sleep(3);
+        self::$stack->startConsumer();
+        $this->assertSame('completed', self::$stack->settle($id, 40)['status']);
+        $this->assertSame(1, self::$stack->runs($id, 'whisper'));
+    }
+
+    public function testJobSurvivesANatsRestart(): void
+    {
+        $id = self::$stack->submit('whisper=slow 4');
+        self::$stack->waitForRun($id, 'whisper');
+        self::$stack->stop('nats');
+        sleep(1);
+        self::$stack->startNats();
+        $this->assertSame('completed', self::$stack->settle($id, 40)['status']);
+    }
+
+    public function testJobSurvivesADatabaseRestart(): void
+    {
+        $id = self::$stack->submit('whisper=slow 3');
+        self::$stack->waitForRun($id, 'whisper');
+        self::$stack->stop('mariadb');
+        sleep(4);
+        self::$stack->startDatabase();
+        self::$stack->db = self::$stack->connectDatabase('pherb', 'test', 'pherb');
+        $this->assertSame('completed', self::$stack->settle($id, 40)['status']);
+        $this->assertSame(1, self::$stack->runs($id, 'whisper'));
+    }
+
+    public function testJobsWaitForABusyWorker(): void
+    {
+        $ids = array_map(fn () => self::$stack->submit('whisper=slow 2'), range(1, 3));
+        foreach ($ids as $id) {
+            $this->assertSame('completed', self::$stack->settle($id, 15)['status']);
+            $this->assertSame(1, self::$stack->runs($id, 'whisper'));
+        }
+    }
+
+    public function testWorkersOfOneStageShareItsJobs(): void
+    {
+        self::$stack->startWorker('whisper', '-second');
+        $ids = array_map(fn () => self::$stack->submit('whisper=slow 4'), range(1, 2));
+        foreach ($ids as $id) {
+            self::$stack->waitForRun($id, 'whisper');
+        }
+        $this->assertSame(['processing', 'processing'], array_map(fn ($id) => self::$stack->job($id)['status'], $ids), 'both run at once');
+        foreach ($ids as $id) {
+            $this->assertSame('completed', self::$stack->settle($id, 10)['status']);
+            $this->assertSame(1, self::$stack->runs($id, 'whisper'));
+        }
+    }
+
+    public function testStoppedWorkerHandsItsStageBack(): void
+    {
+        $id = self::$stack->submit('whisper=slow-once 60');
+        self::$stack->waitForRun($id, 'whisper');
+        self::$stack->stop('worker-whisper');
+        $this->assertSame('', trim((string)shell_exec('pgrep -f ' . escapeshellarg("fake-stage whisper .*{$id}"))), 'the command was stopped too');
+        self::$stack->startWorker('whisper');
+        $this->assertSame('completed', self::$stack->settle($id, 10)['status']);
+        $this->assertSame(2, self::$stack->runs($id, 'whisper'));
+    }
+
+    public function testJobSurvivesAKilledWorker(): void
+    {
+        $id = self::$stack->submit('whisper=slow-once 5');
+        self::$stack->waitForRun($id, 'whisper');
+        self::$stack->stop('worker-whisper', SIGKILL);
+        self::$stack->startWorker('whisper');
+        $this->assertSame('completed', self::$stack->settle($id, 15)['status']);
+    }
+
+    public function testDeliveredJobKeepsItsResult(): void
+    {
+        $id = self::$stack->submit('', ['format' => 'srt', 'delivery' => ['method' => 'copy']]);
+        $job = self::$stack->settle($id, 10);
+        $this->assertSame('completed', $job['status']);
+        $this->assertStringEndsWith("/{$id}.srt", $job['result_path']);
+        $this->assertFileEquals($job['result_path'], $job['result_path'] . '.delivered');
+        $this->assertSame([], glob(dirname($job['result_path']) . "/{$id}.*.{wav,json}", GLOB_BRACE), 'stage outputs are removed');
+    }
+
+    public function testRetryThroughTheApiResumesAtTheFailedStage(): void
+    {
+        self::$stack->startApi();
+        self::$stack->writeAudio('retry', 'align=fail-once');
+        $id = self::$stack->post('/jobs', ['audio' => 'retry.txt', 'align' => true, 'diarize' => false])['job_id'];
+        $this->assertSame('failed', self::$stack->settle($id, 8)['status']);
+        $this->assertTrue(self::$stack->post("/jobs/{$id}/retry", [])['nats_published']);
+        $this->assertSame('completed', self::$stack->settle($id, 8)['status']);
+        $this->assertSame([1, 1, 2], array_map(fn ($stage) => self::$stack->runs('retry', $stage), ['convert', 'whisper', 'align']));
+    }
+
+    public function testJobSubmittedWhileNatsIsDownCompletes(): void
+    {
+        self::$stack->startApi();
+        self::$stack->writeAudio('offline', '');
+        self::$stack->stop('nats');
+        $answer = self::$stack->post('/jobs', ['audio' => 'offline.txt', 'diarize' => false]);
+        $this->assertFalse($answer['nats_published']);
+        self::$stack->startNats();
+        $this->assertSame('completed', self::$stack->settle($answer['job_id'], 40)['status']);
+    }
+
+    public function testConsumerIsQuietAfterABurst(): void
+    {
+        // Messages for both queues arriving together, all for jobs that do not exist.
+        for ($i = 0; $i < 4; $i++) {
+            self::$stack->nats('pub', '--count=250', 'pherb.pipeline.completed',
+                '{"job_id":"none","stage":"convert","status":"completed","output_path":"/x"}');
+            self::$stack->nats('pub', '--count=250', 'pherb.jobs.transcribe', '{"job_id":"none","audio_path":"none"}');
+        }
+        Stack::until(fn () => self::$stack->outstanding('pherb-jobs') + self::$stack->outstanding('pherb-pipeline') === 0,
+            40, 'the burst to be processed');
+        sleep(3);
+        $before = self::$stack->natsMessagesIn();
+        sleep(4);
+        $this->assertLessThan(20, self::$stack->natsMessagesIn() - $before, 'messages sent to NATS in 4 idle seconds');
+        $this->assertSame('completed', self::$stack->settle(self::$stack->submit(''), 10)['status']);
+    }
+}
