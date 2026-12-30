@@ -26,7 +26,7 @@ pub const std_options: std.Options = .{
 
 const log = std.log.scoped(.pherb_worker);
 
-pub const version = "0.8.0";
+pub const version = "0.8.1";
 
 const subject_completed = "pherb.pipeline.completed";
 const config_path_default = "/usr/local/etc/pherb/worker.conf";
