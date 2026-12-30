@@ -284,13 +284,14 @@ test "run reports the exit code and the error output" {
 }
 
 test "run drains more error output than a pipe holds" {
-    const script = "echo start >&2; dd if=/dev/zero bs=64k count=64 2>/dev/null >&2; echo end >&2";
+    const script = "echo start >&2; dd if=/dev/zero bs=64k count=64 >&2 2>/dev/null; echo end >&2";
     const result = try runShell(script, 10_000);
     try testing.expectEqual(0, result.outcome.exited);
     const text = try std.fmt.allocPrint(testing.allocator, "{f}", .{result.stderr});
     defer testing.allocator.free(text);
     try testing.expect(std.mem.startsWith(u8, text, "start\n"));
     try testing.expect(std.mem.endsWith(u8, text, "end"));
+    try testing.expect(result.stderr.omitted > 4_000_000);
 }
 
 test "run returns when the command exits, not at an interval" {
