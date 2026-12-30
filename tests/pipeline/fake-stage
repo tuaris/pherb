@@ -11,7 +11,7 @@ if [ "$stage" = deliver ]; then
 	exit
 fi
 case $stage in
-convert) in=$3; for out in "$@"; do :; done ;;
+convert) in=$4; for out in "$@"; do :; done ;;
 whisper) in=$4; out=$9.json ;;
 *) in=$1; out=$2 ;;
 esac
@@ -22,6 +22,7 @@ case $1 in
 fail-quotes) printf 'bad "path"\\x\nsecond\tline \377\376 end' >&2; exit 3 ;;
 chatty) dd if=/dev/zero bs=64k count=16 2>/dev/null | tr '\0' 'x' >&2 ;;
 chatty-fail) dd if=/dev/zero bs=64k count=16 2>/dev/null | tr '\0' 'x' >&2; echo "the real reason" >&2; exit 1 ;;
+reason-then-help) echo "the real reason" >&2; dd if=/dev/zero bs=5k count=1 2>/dev/null | tr '\0' 'x' >&2; exit 2 ;;
 no-output) exit 0 ;;
 slow) sleep "$2" ;;
 slow-once) [ "$(grep -cx "$stage" "$log")" -gt 1 ] || sleep "$2" ;;

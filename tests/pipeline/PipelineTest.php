@@ -54,6 +54,14 @@ final class PipelineTest extends TestCase
         $this->assertStringContainsString('the real reason', $job['error_message']);
     }
 
+    public function testFailureReportsTheBeginningOfTheErrorOutput(): void
+    {
+        $id = self::$stack->submit('whisper=reason-then-help');
+        $job = self::$stack->settle($id, 6);
+        $this->assertSame('failed', $job['status']);
+        $this->assertStringStartsWith('Whisper: exit 2: the real reason', $job['error_message']);
+    }
+
     public function testStageWithoutOutputFileFails(): void
     {
         $id = self::$stack->submit('whisper=no-output');
@@ -97,7 +105,10 @@ final class PipelineTest extends TestCase
         self::$stack->stop('worker-align');
         $id = self::$stack->submit('', ['align' => true]);
         self::$stack->waitForRun($id, 'whisper');
-        Stack::until(fn () => str_starts_with((string)self::$stack->job($id)['current_stage'], 'align'), 5, 'the align dispatch');
+        Stack::until(function () use ($id) {
+            $job = self::$stack->job($id);
+            return str_starts_with((string)$job['current_stage'], 'align') && $job['stage_seq'] !== null;
+        }, 5, 'the align message to be stored');
         self::$stack->nats('stream', 'purge', 'PHERB', '--subject=pherb.stage.align', '--force');
         self::$stack->startWorker('align');
         $job = self::$stack->settle($id, 10);
@@ -254,6 +265,13 @@ final class PipelineTest extends TestCase
         $this->assertFalse($answer['nats_published']);
         self::$stack->startNats();
         $this->assertSame('completed', self::$stack->settle($answer['job_id'], 40)['status']);
+    }
+
+    public function testWaitingWorkerSleeps(): void
+    {
+        $before = self::$stack->sleeps('worker-whisper');
+        sleep(4);
+        $this->assertLessThan(200, self::$stack->sleeps('worker-whisper') - $before, 'wake-ups in 4 idle seconds');
     }
 
     public function testConsumerIsQuietAfterABurst(): void

@@ -123,6 +123,14 @@ final class Stack
         $this->spawn("worker-{$stage}{$instance}", [$this->workerBin, '-c', $conf]);
     }
 
+    /** Number of times a process has gone to sleep since it started. */
+    public function sleeps(string $name): int
+    {
+        $pid = proc_get_status($this->processes[$name])['pid'];
+        $count = trim((string)shell_exec("ps -o nvcsw= -p {$pid}"));
+        return is_numeric($count) ? (int)$count : throw new RuntimeException("No context switch count for {$name}");
+    }
+
     /** Stop one of this stack's own processes and wait until it is gone. */
     public function stop(string $name, int $signal = SIGTERM): void
     {
