@@ -212,13 +212,13 @@ const Worker = struct {
             )),
             .signaled => |signal| return self.failure(id, try std.fmt.allocPrint(
                 arena,
-                "killed by signal {d}: {s}",
-                .{ signal, result.stderr.text() },
+                "killed by signal {d}: {f}",
+                .{ signal, result.stderr },
             )),
             .exited => |code| if (code != 0) return self.failure(id, try std.fmt.allocPrint(
                 arena,
-                "exit {d}: {s}",
-                .{ code, result.stderr.text() },
+                "exit {d}: {f}",
+                .{ code, result.stderr },
             )),
         }
         if (try collectOutput(arena, request)) |problem| return self.failure(id, problem);

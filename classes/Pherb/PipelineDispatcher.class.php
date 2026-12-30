@@ -46,7 +46,7 @@ class PipelineDispatcher
     {
         return $this->publish('convert', $jobId, $attempt, [
             'output_path' => $outputPath,
-            'args' => ['-y', '-i', $audioPath, '-ar', '16000', '-ac', '1', $outputPath],
+            'args' => ['-hide_banner', '-y', '-i', $audioPath, '-ar', '16000', '-ac', '1', $outputPath],
         ]);
     }
 

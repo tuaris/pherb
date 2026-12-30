@@ -9,8 +9,9 @@ const posix = std.posix;
 const c = std.c;
 const assert = std.debug.assert;
 
-/// The end of the error output is kept, because that is where commands report why they failed.
-pub const stderr_tail_len_max = 1024;
+/// How much is kept of the beginning and of the end of the error output. Some commands report why
+/// they failed before printing their help, others report it last.
+pub const excerpt_part_len_max = 1024;
 const terminate_grace_ms = 10_000;
 const read_len_max = 64 * 1024;
 
@@ -29,25 +30,53 @@ pub const Outcome = union(enum) {
 
 pub const Result = struct {
     outcome: Outcome,
-    stderr: Tail,
+    stderr: Excerpt,
 };
 
-/// The last bytes of a stream.
-pub const Tail = struct {
-    buffer: [stderr_tail_len_max]u8 = undefined,
-    len: usize = 0,
+/// The first and the last bytes of a stream. Print it with `{f}`.
+pub const Excerpt = struct {
+    head: [excerpt_part_len_max]u8 = undefined,
+    head_len: usize = 0,
+    /// The last bytes that did not fit in `head`.
+    tail: [excerpt_part_len_max]u8 = undefined,
+    tail_len: usize = 0,
+    /// Bytes between `head` and `tail` that were dropped.
+    omitted: u64 = 0,
 
-    pub fn append(self: *Tail, bytes: []const u8) void {
-        const new = bytes[bytes.len -| self.buffer.len..];
-        const kept = @min(self.len, self.buffer.len - new.len);
-        std.mem.copyForwards(u8, self.buffer[0..kept], self.buffer[self.len - kept .. self.len]);
-        @memcpy(self.buffer[kept..][0..new.len], new);
-        self.len = kept + new.len;
-        assert(self.len <= self.buffer.len);
+    pub fn append(self: *Excerpt, bytes: []const u8) void {
+        const first = bytes[0..@min(bytes.len, self.head.len - self.head_len)];
+        @memcpy(self.head[self.head_len..][0..first.len], first);
+        self.head_len += first.len;
+        const rest = bytes[first.len..];
+        if (rest.len == 0) return;
+
+        assert(self.head_len == self.head.len);
+        const new = rest[rest.len -| self.tail.len..];
+        const kept = @min(self.tail_len, self.tail.len - new.len);
+        self.omitted += (rest.len - new.len) + (self.tail_len - kept);
+        const old = self.tail[self.tail_len - kept .. self.tail_len];
+        std.mem.copyForwards(u8, self.tail[0..kept], old);
+        @memcpy(self.tail[kept..][0..new.len], new);
+        self.tail_len = kept + new.len;
+        assert(self.tail_len <= self.tail.len);
     }
 
-    pub fn text(self: *const Tail) []const u8 {
-        return std.mem.trim(u8, self.buffer[0..self.len], &std.ascii.whitespace);
+    pub fn format(self: *const Excerpt, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+        const whitespace = &std.ascii.whitespace;
+        const head = self.head[0..self.head_len];
+        const tail = self.tail[0..self.tail_len];
+        if (self.omitted > 0) {
+            return writer.print("{s}\n[... {d} bytes omitted ...]\n{s}", .{
+                std.mem.trim(u8, head, whitespace),
+                self.omitted,
+                std.mem.trim(u8, tail, whitespace),
+            });
+        }
+        var joined: [2 * excerpt_part_len_max]u8 = undefined;
+        @memcpy(joined[0..head.len], head);
+        @memcpy(joined[head.len..][0..tail.len], tail);
+        const text = joined[0 .. head.len + tail.len];
+        try writer.writeAll(std.mem.trim(u8, text, whitespace));
     }
 };
 
@@ -86,7 +115,7 @@ const Supervisor = struct {
     kq: posix.fd_t,
     pid: posix.pid_t,
     stderr_fd: posix.fd_t,
-    stderr: Tail = .{},
+    stderr: Excerpt = .{},
     stopped_by: ?Outcome = null,
     /// Changes handed to the kernel with the next wait.
     changes: [4]posix.Kevent = undefined,
@@ -220,26 +249,48 @@ fn runShell(script: []const u8, time_limit_ms: u64) !Result {
     return run(testing.allocator, &.{ "/bin/sh", "-c", script }, time_limit_ms);
 }
 
-test "Tail keeps the last bytes" {
-    var tail: Tail = .{};
-    tail.append("a" ** 1000);
-    tail.append("b" ** 100);
-    try testing.expectEqualStrings("a" ** 924 ++ "b" ** 100, tail.text());
-    tail.append("c" ** 5000);
-    try testing.expectEqualStrings("c" ** 1024, tail.text());
+fn expectText(expected: []const u8, excerpt: *const Excerpt) !void {
+    try testing.expectFmt(expected, "{f}", .{excerpt});
+}
+
+test "Excerpt keeps everything that fits" {
+    var excerpt: Excerpt = .{};
+    try expectText("", &excerpt);
+    excerpt.append("\n" ++ "a" ** 1000);
+    excerpt.append("b" ** 100);
+    excerpt.append("c" ** 946 ++ "\n");
+    try expectText("a" ** 1000 ++ "b" ** 100 ++ "c" ** 946, &excerpt);
+    try testing.expectEqual(0, excerpt.omitted);
+}
+
+test "Excerpt keeps the first and the last bytes of a longer text" {
+    const text = "a" ** 1024 ++ "b" ** 3000 ++ "c" ** 1024;
+    const expected = "a" ** 1024 ++ "\n[... 3000 bytes omitted ...]\n" ++ "c" ** 1024;
+    // The result must not depend on how the text is split into reads.
+    for ([_]usize{ 1, 7, 1000, 1024, 1025, 4000, text.len }) |step| {
+        var excerpt: Excerpt = .{};
+        var start: usize = 0;
+        while (start < text.len) : (start += step) {
+            excerpt.append(text[start..@min(start + step, text.len)]);
+        }
+        try expectText(expected, &excerpt);
+    }
 }
 
 test "run reports the exit code and the error output" {
     const result = try runShell("echo reason >&2; exit 7", 0);
     try testing.expectEqual(7, result.outcome.exited);
-    try testing.expectEqualStrings("reason", result.stderr.text());
+    try expectText("reason", &result.stderr);
 }
 
 test "run drains more error output than a pipe holds" {
-    const script = "dd if=/dev/zero bs=64k count=64 2>/dev/null >&2; echo end >&2";
+    const script = "echo start >&2; dd if=/dev/zero bs=64k count=64 2>/dev/null >&2; echo end >&2";
     const result = try runShell(script, 10_000);
     try testing.expectEqual(0, result.outcome.exited);
-    try testing.expect(std.mem.endsWith(u8, result.stderr.text(), "end"));
+    const text = try std.fmt.allocPrint(testing.allocator, "{f}", .{result.stderr});
+    defer testing.allocator.free(text);
+    try testing.expect(std.mem.startsWith(u8, text, "start\n"));
+    try testing.expect(std.mem.endsWith(u8, text, "end"));
 }
 
 test "run returns when the command exits, not at an interval" {
