@@ -12,3 +12,7 @@ Changes to the original:
   makes the client hang after it reconnects.
 - `src/connection.zig`: `managerLoop` waits `reconnect_wait_ms` between failed attempts. Without
   it, the client retries without a pause and uses up `max_reconnect` within a second.
+- `src/queue.zig`, `src/response_manager.zig`, `src/connection.zig`: waits with a timeout measure
+  the elapsed time with `zio.Stopwatch`, the clock that also ends the wait. On FreeBSD
+  `std.time.Timer` advances only once per kernel tick, so a wait that ended on time seemed too
+  short and was repeated until the next tick.

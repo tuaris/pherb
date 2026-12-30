@@ -760,7 +760,7 @@ pub const Connection = struct {
         log.debug("Sent PING with ping_id={}, waiting for PONG", .{our_ping_id});
 
         const timeout_ns = self.options.timeout_ms * std.time.ns_per_ms;
-        var timer = try std.time.Timer.start();
+        var timer: zio.Stopwatch = .start();
 
         while (self.incoming_pongs < our_ping_id) {
             if (self.status != .connected) {
@@ -768,7 +768,7 @@ pub const Connection = struct {
                 return ConnectionError.ConnectionClosed;
             }
 
-            const elapsed_ns = timer.read();
+            const elapsed_ns = timer.read().toNanoseconds();
             if (elapsed_ns >= timeout_ns) {
                 log.warn("Flush timeout waiting for PONG", .{});
                 return ConnectionError.Timeout;
@@ -1494,15 +1494,12 @@ pub const Connection = struct {
     /// Returns error if handshake fails or times out
     fn waitForHandshakeCompletion(self: *Self) !void {
         const timeout_ns = self.options.timeout_ms * std.time.ns_per_ms;
-        var timer = std.time.Timer.start() catch {
-            log.err("Failed to start timer for handshake", .{});
-            return ConnectionError.ConnectionFailed;
-        };
+        var timer: zio.Stopwatch = .start();
 
         while (!self.handshake_state.isFinished()) {
             log.debug("Handshake state: {}", .{self.handshake_state});
 
-            const elapsed_ns = timer.read();
+            const elapsed_ns = timer.read().toNanoseconds();
             if (elapsed_ns >= timeout_ns) {
                 log.err("Handshake timeout", .{});
                 self.handshake_error = ConnectionError.Timeout;

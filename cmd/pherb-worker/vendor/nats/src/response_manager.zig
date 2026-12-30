@@ -202,7 +202,7 @@ pub const ResponseManager = struct {
 
         if (self.is_closed) return error.ConnectionClosed;
 
-        var timer = std.time.Timer.start() catch unreachable;
+        var timer: zio.Stopwatch = .start();
         while (true) {
             // Look up entry fresh each iteration - previous pointers may be invalid after timedWait
             const entry = self.pending_responses.getEntry(handle.rid) orelse {
@@ -229,7 +229,7 @@ pub const ResponseManager = struct {
                 return error.ConnectionClosed;
             }
 
-            const elapsed = timer.read();
+            const elapsed = timer.read().toNanoseconds();
             if (elapsed >= timeout_ns) {
                 cleanup = true;
                 return error.Timeout;
@@ -270,7 +270,7 @@ pub const ResponseManager = struct {
             }
         }
 
-        var timer = std.time.Timer.start() catch unreachable;
+        var timer: zio.Stopwatch = .start();
         while (true) {
             // Look up entry fresh each iteration - previous pointers may be invalid after timedWait
             const entry = self.pending_responses.getEntry(handle.rid) orelse {
@@ -323,7 +323,7 @@ pub const ResponseManager = struct {
                 return error.ConnectionClosed;
             }
 
-            const elapsed = timer.read();
+            const elapsed = timer.read().toNanoseconds();
             if (elapsed >= timeout_ns) {
                 cleanup = true;
                 if (msgs.len > 0) {

@@ -345,11 +345,11 @@ pub fn ConcurrentQueue(comptime T: type, comptime chunk_size: usize) type {
                 return;
             } else {
                 // Wait with timeout
-                var timer = std.time.Timer.start() catch unreachable;
+                var timer: zio.Stopwatch = .start();
                 const timeout_ns = timeout_ms * std.time.ns_per_ms;
 
                 while ((self.items_available == 0 or self.is_frozen) and !self.is_closed) {
-                    const elapsed_ns = timer.read();
+                    const elapsed_ns = timer.read().toNanoseconds();
                     if (elapsed_ns >= timeout_ns) {
                         if (self.is_closed and self.items_available == 0) {
                             return PopError.QueueClosed;
@@ -929,10 +929,10 @@ pub fn ConcurrentWriteBuffer(comptime chunk_size: usize) type {
             }
 
             const initial_data = self.queue.items_available;
-            var timer = std.time.Timer.start() catch unreachable;
+            var timer: zio.Stopwatch = .start();
 
             while (self.queue.items_available <= initial_data and !self.queue.is_closed) {
-                const elapsed_ns = timer.read();
+                const elapsed_ns = timer.read().toNanoseconds();
                 if (elapsed_ns >= timeout_ns) break;
 
                 const remaining_ns = timeout_ns - elapsed_ns;
