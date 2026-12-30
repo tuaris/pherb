@@ -204,7 +204,7 @@ class PherbConsumer
     }
 
     /**
-     * The recorded stage of a job. Versions up to 0.8 recorded 'align' as 'alignment'.
+     * The recorded stage of a job. Versions before 0.8 recorded 'align' as 'alignment'.
      */
     private function currentStage(array $job): ?string
     {
