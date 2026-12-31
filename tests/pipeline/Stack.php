@@ -200,11 +200,12 @@ final class Stack
         file_put_contents("{$this->dir}/audio/{$name}.txt", "log={$this->dir}/{$name}.runs\n{$behavior}\n");
     }
 
+    /** The record of a job, or an empty array if there is none. */
     public function job(string $id): array
     {
         $statement = $this->db->prepare('SELECT * FROM jobs WHERE id = ?');
         $statement->execute([$id]);
-        return $statement->fetch();
+        return $statement->fetch() ?: [];
     }
 
     /** Wait until the job is completed or failed, or the time is up. Returns the job either way. */

@@ -407,6 +407,45 @@ final class PipelineTest extends TestCase
         $this->assertSame(0, (int)$count);
     }
 
+    public function testCleanupRemovesTheFilesOfExpiredJobs(): void
+    {
+        $outputs = self::$stack->dir . '/audio/outputs';
+        $old = time() - 8 * 86400;
+        $files = function (string $id, int $time) use ($outputs) {
+            $paths = array_map(fn ($name) => "{$outputs}/" . str_replace('ID', $id, $name),
+                ['ID.convert.wav', 'ID.whisper.json', 'ID.pyannote.json', 'ID.align.json', '.tmp_whisper_ID.json', '.tmp_ID.srt']);
+            foreach ($paths as $path) touch($path, $time);
+            return $paths;
+        };
+        $insert = function (string $status, string $end, string $created) {
+            $id = 'pherb_' . bin2hex(random_bytes(12));
+            self::$stack->db->exec("INSERT INTO jobs (id, audio_path, status, created_at, completed_at) VALUES ('{$id}', 'x', '{$status}', {$created}, {$end})");
+            return $id;
+        };
+        $longAgo = 'NOW() - INTERVAL 8 DAY';
+        $expired = $insert('failed', $longAgo, $longAgo);
+        $withoutEnd = $insert('failed', 'NULL', $longAgo);
+        $recent = $insert('failed', 'NOW()', $longAgo);
+        $completed = $insert('completed', $longAgo, $longAgo);
+        self::$stack->db->exec("UPDATE jobs SET result_path = '{$outputs}/{$completed}.json' WHERE id = '{$completed}'");
+        touch("{$outputs}/{$completed}.json");
+        [$unknown, $unknownRecent] = ['pherb_' . bin2hex(random_bytes(12)), 'pherb_' . bin2hex(random_bytes(12))];
+
+        $gone = [...$files($expired, time()), ...$files($withoutEnd, $old), ...$files($unknown, $old), "{$outputs}/{$completed}.json"];
+        $kept = [...$files($recent, $old), ...$files($unknownRecent, time()),
+            "{$outputs}/notes.convert.wav", "{$outputs}/{$unknown}.json", self::$stack->dir . "/audio/{$unknown}.convert.wav"];
+        foreach (array_slice($kept, -3) as $path) touch($path, $old);
+
+        self::$stack->stop('consumer');
+        self::$stack->startConsumer();
+        Stack::until(fn () => !self::$stack->job($completed), 10, 'the cleanup');
+        $this->assertSame('completed', self::$stack->settle(self::$stack->submit(''), 10)['status']);
+        $this->assertSame([], array_values(array_filter($gone, 'file_exists')), 'files that should be gone');
+        $this->assertSame($kept, array_values(array_filter($kept, 'file_exists')), 'files that should be kept');
+        $left = self::$stack->db->query("SELECT id FROM jobs WHERE id IN ('{$expired}', '{$withoutEnd}', '{$recent}', '{$completed}')")->fetchAll(PDO::FETCH_COLUMN);
+        $this->assertSame([$recent], $left);
+    }
+
     public function testWaitingWorkerSleeps(): void
     {
         $before = self::$stack->sleeps('worker-whisper');

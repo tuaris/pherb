@@ -736,9 +736,77 @@ class PherbConsumer
         }
         if ($now - $this->lastCleanupTime >= 3600) {
             $this->lastCleanupTime = $now;
-            $deleted = $this->jobStore->cleanup($this->cleanupTtlDays, $this->outputPath);
-            if ($deleted) {
-                $this->logDaemon("Cleanup: purged " . count($deleted) . " expired jobs (TTL={$this->cleanupTtlDays}d)");
+            $this->removeExpiredJobs();
+            $this->removeOrphanedFiles();
+        }
+    }
+
+    private function removeExpiredJobs(): void
+    {
+        $count = 0;
+        foreach ($this->jobStore->listExpired($this->cleanupTtlDays) as $job) {
+            $files = $this->intermediateFiles($job['id']);
+            if (!empty($job['result_path'])) {
+                $files[] = str_starts_with($job['result_path'], '/') ? $job['result_path'] : "{$this->outputPath}/{$job['result_path']}";
+            }
+            try {
+                $count += (int)$this->jobStore->deleteExpired($job['id'], $this->cleanupTtlDays, fn () => $this->removeFiles($files));
+            } catch (\UnexpectedValueException $e) {
+                $this->logDaemon("[{$job['id']}] Cleanup: " . $e->getMessage());
+            }
+        }
+        if ($count) {
+            $this->logDaemon("Cleanup: purged {$count} expired jobs (TTL={$this->cleanupTtlDays}d)");
+        }
+    }
+
+    /**
+     * Remove old intermediate files whose job has no record any more.
+     */
+    private function removeOrphanedFiles(): void
+    {
+        $orphans = [];
+        foreach (@scandir($this->outputPath) ?: [] as $name) {
+            $path = "{$this->outputPath}/{$name}";
+            if (preg_match('/^(?:\.tmp_(?:whisper_)?)?(pherb_[0-9a-f]{24})\./', $name, $match)
+                && in_array($path, $this->intermediateFiles($match[1]), true)
+                && @filemtime($path) < time() - $this->cleanupTtlDays * 86400
+                && $this->jobStore->get($match[1]) === null) {
+                $orphans[] = $path;
+            }
+        }
+        if (!$orphans) {
+            return;
+        }
+        try {
+            $this->removeFiles($orphans);
+            $this->logDaemon('Cleanup: removed ' . count($orphans) . ' files of unknown jobs');
+        } catch (\UnexpectedValueException $e) {
+            $this->logDaemon('Cleanup: ' . $e->getMessage());
+        }
+    }
+
+    /**
+     * Every file a job can have in the output folder besides its result.
+     */
+    private function intermediateFiles(string $jobId): array
+    {
+        $files = array_map(fn ($stage) => $this->stageOutput($jobId, $stage), array_keys(self::STAGE_OUTPUTS));
+        $files[] = "{$this->outputPath}/.tmp_whisper_{$jobId}.json";
+        foreach (['json', 'srt', 'vtt'] as $format) {
+            $files[] = "{$this->outputPath}/.tmp_{$jobId}.{$format}";
+        }
+        return $files;
+    }
+
+    /**
+     * @throws \UnexpectedValueException if a file cannot be removed
+     */
+    private function removeFiles(array $paths): void
+    {
+        foreach ($paths as $path) {
+            if (is_file($path) && !@unlink($path)) {
+                throw new \UnexpectedValueException("Cannot remove {$path}");
             }
         }
     }

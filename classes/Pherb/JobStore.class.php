@@ -6,6 +6,10 @@ namespace Pherb;
  */
 class JobStore
 {
+    /** Condition for a job past its retention period. Old failed jobs can lack an end time. */
+    private const EXPIRED = "status IN ('completed', 'failed')
+        AND COALESCE(completed_at, stage_at, started_at, created_at) < DATE_SUB(NOW(), INTERVAL :ttl DAY)";
+
     private \PDO $db;
 
     public function __construct(\PDO $db)
@@ -170,46 +174,35 @@ class JobStore
     }
 
     /**
-     * Clean up old completed/failed jobs beyond the retention period.
-     * Returns the list of deleted job IDs and removes output files from disk.
+     * List the jobs that ended more than $ttlDays days ago.
      */
-    public function cleanup(int $ttlDays = 7, ?string $outputPath = null): array
+    public function listExpired(int $ttlDays): array
     {
-        // Find expired jobs
-        $stmt = $this->db->prepare(
-            "SELECT id, result_path FROM jobs
-             WHERE status IN ('completed', 'failed')
-             AND completed_at < DATE_SUB(NOW(), INTERVAL :ttl DAY)"
-        );
+        $stmt = $this->db->prepare('SELECT id, result_path FROM jobs WHERE ' . self::EXPIRED);
         $stmt->execute(['ttl' => $ttlDays]);
-        $expired = $stmt->fetchAll(\PDO::FETCH_ASSOC);
+        return $stmt->fetchAll(\PDO::FETCH_ASSOC);
+    }
 
-        if (empty($expired)) {
-            return [];
-        }
-
-        $deletedIds = [];
-        foreach ($expired as $row) {
-            // Remove output file if it exists
-            if (!empty($row['result_path'])) {
-                $filePath = $row['result_path'];
-                // If result_path is relative, prepend outputPath
-                if ($outputPath && !str_starts_with($filePath, '/')) {
-                    $filePath = rtrim($outputPath, '/') . '/' . $filePath;
-                }
-                if (is_file($filePath)) {
-                    @unlink($filePath);
-                }
+    /**
+     * Delete the record of an expired job together with its files. If $removeFiles throws, the
+     * record stays. A job that is being retried is left alone.
+     */
+    public function deleteExpired(string $id, int $ttlDays, callable $removeFiles): bool
+    {
+        $this->db->beginTransaction();
+        try {
+            $stmt = $this->db->prepare('DELETE FROM jobs WHERE id = :id AND ' . self::EXPIRED);
+            $stmt->execute(['id' => $id, 'ttl' => $ttlDays]);
+            $deleted = $stmt->rowCount() > 0;
+            if ($deleted) {
+                $removeFiles();
             }
-            $deletedIds[] = $row['id'];
+            $this->db->commit();
+            return $deleted;
+        } catch (\Throwable $e) {
+            $this->db->rollBack();
+            throw $e;
         }
-
-        // Delete the DB records
-        $placeholders = implode(',', array_fill(0, count($deletedIds), '?'));
-        $stmt = $this->db->prepare("DELETE FROM jobs WHERE id IN ({$placeholders})");
-        $stmt->execute($deletedIds);
-
-        return $deletedIds;
     }
 
     /**
