@@ -283,7 +283,8 @@ not answer, `no_stream` that `pherb-consumer` has not created the `PHERB` stream
 1. Check NATS connectivity: `tail /var/log/pherb_worker.log`
 2. Verify pull consumer: look for `pull consumer ready, waiting for jobs...`. With
    `waiting for stream PHERB`, start `pherb-consumer`, which creates the stream. A worker waits
-   about 2 minutes for it, then exits.
+   about 2 minutes for it, then exits. A running worker that loses its stream or its
+   durable consumer logs the reason and subscribes again every 5 seconds until it succeeds.
 3. Check consumer pending: `nats consumer info PHERB pherb-stage-whisper`
 4. Check stream messages: `nats stream info PHERB`
 
