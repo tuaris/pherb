@@ -67,6 +67,15 @@ curl -X POST http://localhost/api/v1/jobs \
 | GET | /api/v1/jobs | List recent jobs |
 | GET | /api/v1/health | Health check, including NATS |
 
+## Job Options
+
+`doc/openapi.yaml` describes every option. Three depend on the Whisper model:
+
+- **language** and **task**: a model with `.en` in its name knows only English. Another language, or `"task": "translate"`, needs a model such as `medium`. Without a language, such a model detects it.
+- **align** works only for a transcript of English speech.
+
+The API refuses a job whose options cannot work. With `callback_url`, Pherb reports when the job is completed or failed.
+
 ## Output Formats
 
 - **json** — Full transcript with speaker segments and word-level timestamps
