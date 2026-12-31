@@ -77,8 +77,9 @@ final class Stack
         }, 30, 'MariaDB');
     }
 
-    public function startNats(bool $jetStream = true): void
+    public function startNats(bool $jetStream = true, bool $fresh = false): void
     {
+        if ($fresh) $this->run('rm -rf ' . escapeshellarg("{$this->dir}/js"));
         $this->spawn('nats', ['nats-server', '-a', '127.0.0.1', '-p', (string)$this->natsPort, '-m', (string)$this->natsHttpPort,
             ...($jetStream ? ['-js', '-sd', "{$this->dir}/js"] : [])]);
         self::until(fn () => @file_get_contents("http://127.0.0.1:{$this->natsHttpPort}/healthz"), 10, 'NATS');

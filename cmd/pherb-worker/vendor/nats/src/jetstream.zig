@@ -20,6 +20,7 @@ const STATUS_CONTROL = message_mod.STATUS_CONTROL;
 const STATUS_NOT_FOUND = message_mod.STATUS_NOT_FOUND;
 const STATUS_TIMEOUT = message_mod.STATUS_TIMEOUT;
 const STATUS_MAX_BYTES = message_mod.STATUS_MAX_BYTES;
+const STATUS_NO_RESPONSE = message_mod.STATUS_NO_RESPONSE;
 const Connection = @import("connection.zig").Connection;
 const Subscription = @import("subscription.zig").Subscription;
 const subscription_mod = @import("subscription.zig");
@@ -492,6 +493,12 @@ pub const PullSubscription = struct {
                     // Consumer sequence mismatch
                     raw_msg.deinit();
                     fetch_error = error.ConsumerSequenceMismatch;
+                    batch_complete = true;
+                    break;
+                } else if (raw_msg.status_code == STATUS_NO_RESPONSE) {
+                    // The consumer or its stream does not exist, or JetStream is unavailable
+                    raw_msg.deinit();
+                    fetch_error = error.NoResponders;
                     batch_complete = true;
                     break;
                 } else if (raw_msg.status_code == STATUS_CONTROL) {

@@ -16,3 +16,5 @@ Changes to the original:
   the elapsed time with `zio.Stopwatch`, the clock that also ends the wait. On FreeBSD
   `std.time.Timer` advances only once per kernel tick, so a wait that ended on time seemed too
   short and was repeated until the next tick.
+- `src/jetstream.zig`: `PullSubscription.fetch` reports status 503 as `error.NoResponders`.
+  Without it, a fetch from a deleted consumer looks like one that found no messages.

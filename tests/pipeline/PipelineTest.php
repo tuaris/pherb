@@ -282,6 +282,20 @@ final class PipelineTest extends TestCase
         $this->assertStringContainsString('waiting for stream PHERB', self::$stack->log('worker-convert'));
     }
 
+    public function testRunningWorkersNoticeANewStream(): void
+    {
+        $this->assertSame('completed', self::$stack->settle(self::$stack->submit(''), 10)['status']);
+        self::$stack->nats('stream', 'rm', 'PHERB', '--force');
+        $this->assertSame('completed', self::$stack->settle(self::$stack->submit('', publish: false), 40)['status']);
+    }
+
+    public function testRunningWorkersNoticeThatNatsLostItsData(): void
+    {
+        self::$stack->stop('nats', SIGKILL);
+        self::$stack->startNats(fresh: true);
+        $this->assertSame('completed', self::$stack->settle(self::$stack->submit('', publish: false), 50)['status']);
+    }
+
     public function testHealthCheckReportsNats(): void
     {
         self::$stack->startApi();

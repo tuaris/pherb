@@ -76,18 +76,15 @@ pub fn main() !void {
     try connect(&connection, config.nats_url);
 
     const js = nats.JetStream.init(&connection, .{});
-    const subscription = try subscribe(&js, &config);
-    defer subscription.deinit();
-
     var worker: Worker = .{
         .gpa = gpa,
         .config = &config,
         .js = &js,
-        // An existing consumer keeps the ack_wait it was created with.
-        .heartbeat = .fromNanoseconds(subscription.consumer_info.value.config.ack_wait / 3),
+        .subscription = try waitForSubscription(&js, &config),
     };
+    defer worker.subscription.deinit();
     log.info("pull consumer ready, waiting for jobs...", .{});
-    try worker.serve(subscription);
+    try worker.serve();
     try connection.flush();
 }
 
@@ -124,16 +121,21 @@ fn connect(connection: *nats.Connection, url: []const u8) !void {
     std.process.exit(1);
 }
 
-/// Subscribe to the stage. pherb-consumer creates the stream, and it may start after the worker.
+/// Subscribe to the stage. Creates the durable consumer if it does not exist.
 fn subscribe(js: *const nats.JetStream, config: *const Config) !*nats.PullSubscription {
+    return js.pullSubscribe(config.subject, config.consumer, .{
+        .stream = config.stream,
+        .config = .{
+            .ack_wait = @as(u64, config.ack_wait_s) * std.time.ns_per_s,
+            .filter_subject = config.subject,
+        },
+    });
+}
+
+/// Subscribe at start. pherb-consumer creates the stream, and it may start after the worker.
+fn waitForSubscription(js: *const nats.JetStream, config: *const Config) !*nats.PullSubscription {
     for (1..subscribe_attempts_max + 1) |attempt| {
-        if (js.pullSubscribe(config.subject, config.consumer, .{
-            .stream = config.stream,
-            .config = .{
-                .ack_wait = @as(u64, config.ack_wait_s) * std.time.ns_per_s,
-                .filter_subject = config.subject,
-            },
-        })) |subscription| {
+        if (subscribe(js, config)) |subscription| {
             return subscription;
         } else |err| {
             if (!isTemporary(err)) {
@@ -167,19 +169,21 @@ const Worker = struct {
     gpa: Allocator,
     config: *const Config,
     js: *const nats.JetStream,
-    heartbeat: zio.Duration,
+    subscription: *nats.PullSubscription,
 
     const Disposition = enum { done, unreadable, retry, stop };
 
     /// Handle messages one at a time until the worker is asked to stop during a stage.
-    fn serve(self: *Worker, subscription: *nats.PullSubscription) !void {
+    fn serve(self: *Worker) !void {
         while (true) {
-            var batch = subscription.fetch(1, fetch_expires_ms) catch |err| {
+            var batch = self.subscription.fetch(1, fetch_expires_ms) catch |err| {
                 log.err("fetch failed: {}", .{err});
                 try zio.sleep(fetch_retry);
                 continue;
             };
             defer batch.deinit();
+            // A timeout means that no message was waiting. Any other error is a refusal.
+            if (batch.err) |err| if (err != error.Timeout) try self.resubscribe(err);
             for (batch.messages) |stage_message| {
                 const disposition = try self.handle(stage_message);
                 const acknowledged = switch (disposition) {
@@ -194,8 +198,24 @@ const Worker = struct {
         }
     }
 
+    /// Subscribe again after the server refused a fetch, which happens when the stream or the
+    /// durable consumer was deleted. If this fails, the next fetch is refused and it is repeated.
+    fn resubscribe(self: *Worker, reason: anyerror) !void {
+        log.warn("fetch refused: {}, subscribing again", .{reason});
+        try zio.sleep(subscribe_retry);
+        const subscription = subscribe(self.js, self.config) catch |err| {
+            return log.err("cannot subscribe to {s}: {}", .{ self.config.subject, err });
+        };
+        self.subscription.deinit();
+        self.subscription = subscription;
+        log.info("pull consumer ready again", .{});
+    }
+
     fn handle(self: *Worker, stage_message: *nats.JetStreamMessage) !Disposition {
-        var heartbeats = try zio.spawn(sendHeartbeats, .{ stage_message, self.heartbeat });
+        // An existing consumer keeps the ack_wait it was created with.
+        const ack_wait_ns = self.subscription.consumer_info.value.config.ack_wait;
+        const heartbeat: zio.Duration = .fromNanoseconds(ack_wait_ns / 3);
+        var heartbeats = try zio.spawn(sendHeartbeats, .{ stage_message, heartbeat });
         defer heartbeats.cancel();
         var arena_state: std.heap.ArenaAllocator = .init(self.gpa);
         defer arena_state.deinit();
