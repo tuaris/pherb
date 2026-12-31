@@ -18,6 +18,8 @@ class JetStream
     public const STREAM = 'PHERB';
     private const SUBJECTS = ['pherb.jobs.>', 'pherb.stage.>', 'pherb.pipeline.>'];
 
+    /** Days the stream keeps a message. A stage nobody took by then fails its job. */
+    private const MAX_AGE_DAYS = 30;
     /** Seconds the server keeps a pull request open. */
     private const PULL_EXPIRES = 5;
     /** Seconds to wait for a reply. Longer than a pull, which is silent while it waits. */
@@ -91,11 +93,13 @@ class JetStream
         return $sequence;
     }
 
-    /** Create the stream if needed and let it capture all Pherb subjects. */
+    /** Create the stream if needed, let it capture all Pherb subjects and limit the age of its messages. */
     public function ensureStream(): void
     {
         $stream = $this->client->getApi()->getStream(self::STREAM);
-        $stream->getConfiguration()->setSubjects(self::SUBJECTS);
+        $stream->getConfiguration()
+            ->setSubjects(self::SUBJECTS)
+            ->setMaxAge(self::MAX_AGE_DAYS * 86400 * 1_000_000_000);
         $stream->createIfNotExists();
         $stream->update();
     }

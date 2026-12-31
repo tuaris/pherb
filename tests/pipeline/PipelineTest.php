@@ -321,6 +321,19 @@ final class PipelineTest extends TestCase
         Stack::until(fn () => self::$stack->health()['status'] === 'ok', 10, 'the health check to recover');
     }
 
+    public function testStreamForgetsOldMessages(): void
+    {
+        $config = fn () => json_decode(self::$stack->nats('stream', 'info', 'PHERB', '--json'), true)['config'];
+        $age = fn () => $config()['max_age'] / 86400e9;
+        $this->assertEquals(30, $age(), 'a new stream');
+        self::$stack->nats('req', '$JS.API.STREAM.UPDATE.PHERB', json_encode(['max_age' => 0, 'consumer_limits' => (object)[]] + $config()));
+        $this->assertEquals(0, $age());
+        self::$stack->stop('consumer');
+        self::$stack->startConsumer();
+        Stack::until(fn () => $age() == 30, 10, 'the limit on an existing stream');
+        $this->assertSame('completed', self::$stack->settle(self::$stack->submit(''), 10)['status']);
+    }
+
     public function testWaitingWorkerSleeps(): void
     {
         $before = self::$stack->sleeps('worker-whisper');
