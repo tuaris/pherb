@@ -13,6 +13,7 @@
 require_once __DIR__ . '/../system/bootstrap.inc.php';
 
 use Enchilada\Config\IniConfig;
+use Pherb\JobOptions;
 use Pherb\JobStore;
 
 // --- Composition Root ---
@@ -151,12 +152,22 @@ $api->post('/jobs', function($req, $res) use ($jobStore, $natsHost, $natsPort, $
     }
 
     $options = $body['options'] ?? [];
+    if (!is_array($options)) {
+        $res->error('Invalid options: give an object', 400);
+        return;
+    }
 
     // Accept top-level convenience keys and merge into options
-    foreach (['model', 'diarize', 'align', 'format', 'threads'] as $key) {
+    foreach (['model', 'language', 'task', 'prompt', 'diarize', 'align', 'format', 'threads'] as $key) {
         if (isset($body[$key]) && !isset($options[$key])) {
             $options[$key] = $body[$key];
         }
+    }
+
+    $problem = JobOptions::problem($options);
+    if ($problem !== null) {
+        $res->error($problem, 400);
+        return;
     }
 
     $callbackUrl = $body['callback_url'] ?? null;

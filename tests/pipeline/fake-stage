@@ -17,6 +17,7 @@ whisper) in=$4; out=$9.json ;;
 esac
 log=$(sed -n 's/^log=//p' "$in")
 echo "$stage" >> "$log"
+[ "$stage" != whisper ] || printf '%s\n' "$@" > "$log.whisper"
 set -- $(sed -n "s/^$stage=//p" "$in")
 case $1 in
 fail-quotes) printf 'bad "path"\\x\nsecond\tline \377\376 end' >&2; exit 3 ;;

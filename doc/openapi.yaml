@@ -62,7 +62,22 @@ paths:
                     model:
                       type: string
                       default: medium.en
-                      description: Whisper model name
+                      description: Whisper model name. A name with `.en` is a model that knows only English.
+                    language:
+                      type: string
+                      example: es
+                      description: >-
+                        Language of the speech as a code, or `auto`. If it is missing, a model that knows several
+                        languages finds it out. Other languages than English need such a model.
+                    task:
+                      type: string
+                      enum: [transcribe, translate]
+                      default: transcribe
+                      description: "`translate` writes the text in English. It needs a model that knows several languages."
+                    prompt:
+                      type: string
+                      maxLength: 1000
+                      description: Names and words that Whisper should expect
                     diarize:
                       type: boolean
                       default: true
@@ -70,7 +85,7 @@ paths:
                     align:
                       type: boolean
                       default: false
-                      description: Enable forced word alignment
+                      description: Enable forced word alignment. Works only for a transcript of English speech.
                     format:
                       type: string
                       enum: [json, srt, vtt]
@@ -100,7 +115,7 @@ paths:
                   nats_published:
                     type: boolean
         '400':
-          description: Missing required fields
+          description: A required field is missing, or the options cannot work. `error` gives the reason.
         '404':
           description: Audio file not found
 

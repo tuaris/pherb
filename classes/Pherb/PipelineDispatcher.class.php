@@ -60,15 +60,17 @@ class PipelineDispatcher
      * @param string $model      Whisper model name (e.g. "medium.en")
      * @param string $modelsDir  Directory containing ggml-*.bin models
      * @param int    $threads    Number of threads for inference
+     * @param array  $arguments  More whisper-cli arguments, see JobOptions::whisperArguments()
      */
     public function dispatchWhisper(
         string $jobId,
         int $attempt,
         string $audioPath,
         string $outputPath,
-        string $model = 'medium.en',
+        string $model = JobOptions::DEFAULT_MODEL,
         string $modelsDir = '/models/whisper',
         int $threads = 8,
+        array $arguments = [],
     ): int {
         $modelPath = rtrim($modelsDir, '/') . "/ggml-{$model}.bin";
         $tmpBase = dirname($outputPath) . "/.tmp_whisper_{$jobId}";
@@ -82,6 +84,7 @@ class PipelineDispatcher
                 '-t', (string)$threads,
                 '--output-json-full',
                 '-of', $tmpBase,
+                ...$arguments,
             ],
         ]);
     }

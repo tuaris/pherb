@@ -229,6 +229,12 @@ final class Stack
         return count(array_keys(explode("\n", (string)@file_get_contents("{$this->dir}/{$id}.runs")), $stage, true));
     }
 
+    /** The arguments the whisper stage of a job got after the ones every job has. */
+    public function whisperOptions(string $id): array
+    {
+        return array_slice(file("{$this->dir}/{$id}.runs.whisper", FILE_IGNORE_NEW_LINES), 9);
+    }
+
     public function nats(string ...$args): string
     {
         return $this->run(implode(' ', array_map('escapeshellarg', ['nats', '-s', "nats://127.0.0.1:{$this->natsPort}", ...$args])));

@@ -18,6 +18,7 @@ require_once __DIR__ . '/../system/bootstrap.inc.php';
 use Enchilada\Config\IniConfig;
 use Basis\Nats\Message\Msg;
 use Pherb\JetStream;
+use Pherb\JobOptions;
 use Pherb\JobStore;
 use Pherb\PipelineDispatcher;
 use Pherb\TranscriptMerger;
@@ -261,9 +262,10 @@ class PherbConsumer
                 $attempt,
                 $wav,
                 $output,
-                $options['model'] ?? 'medium.en',
+                $options['model'] ?? JobOptions::DEFAULT_MODEL,
                 $options['models_dir'] ?? '/models/whisper',
                 (int)($options['threads'] ?? 8),
+                JobOptions::whisperArguments($options),
             ),
             'pyannote' => $this->dispatcher->dispatchPyannote($jobId, $attempt, $wav, $output),
             'align' => $this->dispatcher->dispatchAlignment($jobId, $attempt, $wav, $output),
@@ -394,7 +396,7 @@ class PherbConsumer
         $audioPath = $job['audio_path'];
         $diarize = (bool)($opts['diarize'] ?? true);
         $format = $opts['format'] ?? 'json';
-        $model = $opts['model'] ?? 'medium.en';
+        $model = $opts['model'] ?? JobOptions::DEFAULT_MODEL;
 
         // Read whisper output (always present)
         $whisperFile = $this->outputPath . "/{$jobId}.whisper.json";

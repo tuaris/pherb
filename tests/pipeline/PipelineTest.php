@@ -364,6 +364,49 @@ final class PipelineTest extends TestCase
         $this->assertStringContainsString('without reporting a result', self::$stack->callbacks($id)[0]['error']);
     }
 
+    public function testWhisperGetsLanguageTaskAndPrompt(): void
+    {
+        self::$stack->startApi();
+        $expect = function (array $arguments, array $options, array $topLevel = []) {
+            $name = 'options' . bin2hex(random_bytes(4));
+            self::$stack->writeAudio($name, '');
+            $id = self::$stack->post('/jobs', ['audio' => "{$name}.txt", 'options' => $options + ['diarize' => false]] + $topLevel)['job_id'];
+            $this->assertSame('completed', self::$stack->settle($id, 8)['status']);
+            $this->assertSame($arguments, self::$stack->whisperOptions($name));
+        };
+        $expect(['-l', 'es', '-tr', '--prompt', '-tr "Pherb" $HOME'],
+            ['model' => 'medium', 'language' => 'es', 'task' => 'translate', 'prompt' => '-tr "Pherb" $HOME']);
+        $expect(['-l', 'fr', '--prompt', 'Pherb'], ['model' => 'medium'], ['language' => 'fr', 'task' => 'transcribe', 'prompt' => 'Pherb']);
+        $expect(['-l', 'auto'], ['model' => 'large-v3']);
+        // What the web UI sends when nothing is chosen
+        $expect([], ['model' => 'medium.en', 'language' => '', 'task' => 'transcribe', 'prompt' => '']);
+        $expect(['--prompt', 'Pherb'], ['language' => 'en', 'prompt' => 'Pherb']);
+    }
+
+    public function testOptionsThatCannotWorkAreRefused(): void
+    {
+        self::$stack->startApi();
+        self::$stack->writeAudio('refused', '');
+        $refused = [
+            'understands only English' => [['task' => 'translate'], ['language' => 'es'], ['model' => 'small.en', 'language' => 'es']],
+            'Alignment works only' => [
+                ['model' => 'medium', 'language' => 'es', 'align' => true], ['model' => 'medium', 'task' => 'translate', 'align' => true]],
+            'Invalid language' => [['model' => 'medium', 'language' => 'Spanish'], ['language' => ['es']]],
+            'Invalid task' => [['task' => 'summarize'], ['task' => true]],
+            'Invalid prompt' => [['prompt' => str_repeat('x', 1001)], ['prompt' => "a\0b"], ['prompt' => ['a']]],
+            'Invalid model' => [['model' => ['medium']]],
+        ];
+        foreach ($refused as $reason => $cases) {
+            foreach ($cases as $options) {
+                $answer = self::$stack->post('/jobs', ['audio' => 'refused.txt', 'options' => $options]);
+                $this->assertStringContainsString($reason, $answer['error'] ?? json_encode($answer), json_encode($options));
+            }
+        }
+        $this->assertStringContainsString('Invalid options', self::$stack->post('/jobs', ['audio' => 'refused.txt', 'options' => 'fast'])['error'] ?? '');
+        $count = self::$stack->db->query("SELECT COUNT(*) FROM jobs WHERE audio_path = 'refused.txt'")->fetchColumn();
+        $this->assertSame(0, (int)$count);
+    }
+
     public function testWaitingWorkerSleeps(): void
     {
         $before = self::$stack->sleeps('worker-whisper');
