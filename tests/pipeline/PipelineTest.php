@@ -334,6 +334,36 @@ final class PipelineTest extends TestCase
         $this->assertSame('completed', self::$stack->settle(self::$stack->submit(''), 10)['status']);
     }
 
+    public function testCallbackReportsFailureAndCompletion(): void
+    {
+        self::$stack->startApi();
+        $job = ['diarize' => false, 'callback_url' => self::$stack->startReceiver()];
+        self::$stack->writeAudio('callback', 'whisper=fail-once');
+        $id = self::$stack->post('/jobs', ['audio' => 'callback.txt'] + $job)['job_id'];
+        Stack::until(fn () => self::$stack->callbacks($id), 8, 'the callback about the failure');
+        self::$stack->post("/jobs/{$id}/retry", []);
+        Stack::until(fn () => count(self::$stack->callbacks($id)) > 1, 8, 'the callback about the completion');
+        [$failed, $completed] = self::$stack->callbacks($id);
+        $this->assertSame(['failed', null], [$failed['status'], $failed['result_path']]);
+        $this->assertStringStartsWith('Whisper: exit 1', $failed['error']);
+        $this->assertNotNull($failed['completed_at']);
+        $this->assertSame('completed', $completed['status']);
+        $this->assertStringEndsWith("/{$id}.json", $completed['result_path']);
+        $this->assertArrayNotHasKey('error', $completed);
+    }
+
+    public function testCallbackReportsALostStage(): void
+    {
+        self::$stack->startApi();
+        self::$stack->stop('worker-convert');
+        self::$stack->writeAudio('lost', '');
+        $id = self::$stack->post('/jobs', ['audio' => 'lost.txt', 'callback_url' => self::$stack->startReceiver()])['job_id'];
+        Stack::until(fn () => self::$stack->job($id)['stage_seq'] !== null, 5, 'the convert message to be stored');
+        self::$stack->nats('stream', 'purge', 'PHERB', '--subject=pherb.stage.convert', '--force');
+        Stack::until(fn () => self::$stack->callbacks($id), 10, 'the callback');
+        $this->assertStringContainsString('without reporting a result', self::$stack->callbacks($id)[0]['error']);
+    }
+
     public function testWaitingWorkerSleeps(): void
     {
         $before = self::$stack->sleeps('worker-whisper');

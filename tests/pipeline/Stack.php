@@ -18,6 +18,7 @@ final class Stack
     public readonly int $natsHttpPort;
     public readonly int $dbPort;
     public readonly int $apiPort;
+    public readonly int $receiverPort;
     public PDO $db;
     /** @var array<string, resource> */
     private array $processes = [];
@@ -35,7 +36,7 @@ final class Stack
         mkdir("{$this->dir}/audio/outputs", 0755, true);
         mkdir("{$this->dir}/conf");
         mkdir("{$this->dir}/tmp");
-        [$this->natsPort, $this->natsHttpPort, $this->dbPort, $this->apiPort] = self::freePorts(4);
+        [$this->natsPort, $this->natsHttpPort, $this->dbPort, $this->apiPort, $this->receiverPort] = self::freePorts(5);
     }
 
     public function start(): void
@@ -111,6 +112,23 @@ final class Stack
         $answer = file_get_contents("http://127.0.0.1:{$this->apiPort}/api/v1/health", false, stream_context_create(['http' => ['ignore_errors' => true]]));
         $data = json_decode($answer, true)['data'] ?? throw new RuntimeException("API: {$answer}");
         return $data + ['http' => (int)explode(' ', http_get_last_response_headers()[0])[1], 'seconds' => microtime(true) - $started];
+    }
+
+    /** Start a web server that keeps every request body. Returns its address. */
+    public function startReceiver(): string
+    {
+        file_put_contents("{$this->dir}/receiver.php",
+            "<?php file_put_contents('{$this->dir}/callbacks', file_get_contents('php://input') . \"\\n\", FILE_APPEND);");
+        $this->spawn('receiver', ['php', '-S', "127.0.0.1:{$this->receiverPort}", "{$this->dir}/receiver.php"]);
+        self::until(fn () => @fsockopen('127.0.0.1', $this->receiverPort), 10, 'the receiver');
+        return "http://127.0.0.1:{$this->receiverPort}/";
+    }
+
+    /** The callbacks received about a job. */
+    public function callbacks(string $id): array
+    {
+        $all = array_map(fn ($line) => json_decode($line, true), @file("{$this->dir}/callbacks") ?: []);
+        return array_values(array_filter($all, fn ($callback) => ($callback['job_id'] ?? null) === $id));
     }
 
     private function environment(): array

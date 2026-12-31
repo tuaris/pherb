@@ -336,6 +336,7 @@ class PherbConsumer
             'job.pipeline_duration_ms' => $this->popStageDuration($jobId, 'pipeline'),
         ]);
         unset($this->resultAttributes[$jobId]);
+        $this->sendCallback($this->jobStore->get($jobId));
     }
 
     private function completeJob(array $job, string $resultPath): void
@@ -352,9 +353,7 @@ class PherbConsumer
             'job.pipeline_duration_ms' => $this->popStageDuration($jobId, 'pipeline'),
         ] + ($this->resultAttributes[$jobId] ?? []));
         unset($this->resultAttributes[$jobId]);
-        if (!empty($job['callback_url'])) {
-            $this->sendCallback($job['callback_url'], $this->jobStore->get($jobId));
-        }
+        $this->sendCallback($this->jobStore->get($jobId));
     }
 
     /**
@@ -623,16 +622,20 @@ class PherbConsumer
     }
 
     /**
-     * Send webhook callback.
+     * Tell the job's callback address, if it has one, that the job is completed or failed.
      */
-    private function sendCallback(string $url, array $job): void
+    private function sendCallback(array $job): void
     {
+        $url = $job['callback_url'];
+        if (empty($url)) {
+            return;
+        }
         $payload = json_encode([
             'job_id' => $job['id'],
             'status' => $job['status'],
-            'result_path' => $job['result_path'],
+            'result_path' => $job['status'] === 'completed' ? $job['result_path'] : null,
             'completed_at' => $job['completed_at'],
-        ]);
+        ] + ($job['status'] === 'failed' ? ['error' => $job['error_message']] : []));
 
         $ch = curl_init($url);
         curl_setopt_array($ch, [

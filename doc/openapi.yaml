@@ -78,7 +78,10 @@ paths:
                 callback_url:
                   type: string
                   format: uri
-                  description: Optional webhook URL for completion notification
+                  description: >-
+                    Optional address that gets a POST request when the job is completed or failed. The body has
+                    `job_id`, `status`, `result_path` (null for a failed job), `completed_at` and, for a failed
+                    job, `error`. A job that is retried reports again.
       responses:
         '202':
           description: Job accepted
