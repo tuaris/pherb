@@ -131,6 +131,13 @@ final class Stack
         return array_values(array_filter($all, fn ($callback) => ($callback['job_id'] ?? null) === $id));
     }
 
+    /** The metrics of the API by name, with labels as part of the name. */
+    public function metrics(): array
+    {
+        preg_match_all('/^(pherb_\S+) (\S+)$/m', file_get_contents("http://127.0.0.1:{$this->apiPort}/api/v1/metrics"), $found);
+        return array_combine($found[1], array_map('floatval', $found[2]));
+    }
+
     private function environment(): array
     {
         return [

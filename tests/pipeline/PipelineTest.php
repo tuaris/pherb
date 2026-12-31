@@ -446,6 +446,16 @@ final class PipelineTest extends TestCase
         $this->assertSame([$recent], $left);
     }
 
+    public function testMetricsReportTheConsumer(): void
+    {
+        self::$stack->startApi();
+        $metrics = self::$stack->metrics();
+        $this->assertSame(1.0, $metrics['pherb_consumer_up']);
+        $this->assertGreaterThan(0, $metrics['pherb_consumer_memory_megabytes']);
+        self::$stack->stop('consumer');
+        Stack::until(fn () => self::$stack->metrics()['pherb_consumer_up'] === 0.0, 5, 'the metrics to notice');
+    }
+
     public function testWaitingWorkerSleeps(): void
     {
         $before = self::$stack->sleeps('worker-whisper');
