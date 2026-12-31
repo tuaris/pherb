@@ -32,6 +32,84 @@ final class PipelineTest extends TestCase
         $this->assertSame(0.25, $result['segments'][0]['words'][0]['start']);
     }
 
+    /**
+     * Run a job in which every token lasts one second.
+     *
+     * @param array $segments Token texts of each Whisper segment
+     * @param array $speakers Pyannote segments as [start, end, speaker], or empty for no diarization
+     * @param array $aligned Word times as [start, end] of each token, or empty for no alignment
+     * @return array Segments of the result
+     */
+    private function transcribe(array $segments, array $speakers, array $aligned = []): array
+    {
+        $second = 0;
+        $transcription = [];
+        foreach ($segments as $texts) {
+            $tokens = [];
+            foreach ($texts as $text) {
+                $tokens[] = ['text' => $text, 'p' => 0.9, 'offsets' => ['from' => $second * 1000, 'to' => ++$second * 1000]];
+            }
+            $transcription[] = [
+                'offsets' => ['from' => $tokens[0]['offsets']['from'], 'to' => $second * 1000],
+                'text' => implode('', array_filter($texts, fn ($text) => !str_starts_with($text, '[_'))),
+                'tokens' => $tokens,
+            ];
+        }
+        $output = fn (string $stage, array $data) => "{$stage}-output=" . json_encode($data, JSON_UNESCAPED_UNICODE) . "\n";
+        $id = self::$stack->submit(
+            $output('whisper', ['transcription' => $transcription])
+            . $output('pyannote', ['segments' => array_map(fn ($s) => array_combine(['start', 'end', 'speaker'], $s), $speakers)])
+            . $output('align', ['words' => array_map(fn ($times) => array_combine(['start', 'end'], $times), $aligned)]),
+            ['diarize' => (bool)$speakers, 'align' => (bool)$aligned]
+        );
+        $job = self::$stack->settle($id, 10);
+        $this->assertSame('completed', $job['status']);
+        return json_decode(file_get_contents($job['result_path']), true)['segments'];
+    }
+
+    /** Speaker and text of each segment. */
+    private function turns(array $segments): array
+    {
+        return array_map(fn ($segment) => [$segment['speaker'], $segment['text']], $segments);
+    }
+
+    public function testSpeakerTurnsKeepTheTextOfWhisper(): void
+    {
+        $segments = $this->transcribe(
+            [['[_BEG_]', ' Is', ' the', ' B', 'SD', ' box', ' up', '?', '[_TT_350]'], [' It', "'s", ' [', 'laughs', ']', ' fine', ',', ' 3', '.', '5', '.', '[_TT_900]']],
+            [[0, 9, 'A'], [9, 21, 'B']]
+        );
+        $this->assertSame([['A', 'Is the BSD box up?'], ['B', "It's [laughs] fine, 3.5."]], $this->turns($segments));
+        $this->assertSame(['Is', 'the', 'B', 'SD', 'box', 'up', '?'], array_column($segments[0]['words'], 'word'));
+        $this->assertSame(['word', 'start', 'end', 'probability', 'speaker'], array_keys($segments[0]['words'][0]));
+    }
+
+    public function testWordsAndPunctuationStayWithTheirSpeaker(): void
+    {
+        $segments = $this->transcribe(
+            [[' Is', ' it', ' up', '?', ' Free', 'BSD', ' is', '.']],
+            [[0, 3, 'A'], [3.2, 5, 'B'], [5.2, 5.8, 'A'], [6, 7, 'B']]
+        );
+        $this->assertSame([['A', 'Is it up?'], ['B', 'FreeBSD is.']], $this->turns($segments));
+    }
+
+    public function testLanguagesWithoutSpacesAreDividedBetweenSpeakers(): void
+    {
+        $segments = $this->transcribe([['[_BEG_]', '你好', '吗', '？', '我', '很好', '。'], ['谢谢', '。']], [[0, 3.8, 'A'], [3.9, 9, 'B']]);
+        $this->assertSame([['A', '你好吗？'], ['B', '我很好。谢谢。']], $this->turns($segments));
+    }
+
+    public function testAlignmentCountsTheMarksOfWhisper(): void
+    {
+        $times = [[0, 0], [1.5, 2], [2.5, 3], [3, 3], [3, 3]];
+        foreach ([[], [[0, 9, 'A']]] as $speakers) {
+            $segments = $this->transcribe([['[_BEG_]', ' Hello', ' there', '.', '[_TT_150]']], $speakers, $times);
+            $words = array_map(fn ($word) => [$word['word'], $word['start'], $word['end']], $segments[0]['words']);
+            $this->assertEquals([['Hello', 1.5, 2], ['there', 2.5, 3], ['.', 3, 3]], $words);
+        }
+        $this->assertEquals([1.5, 3], [$segments[0]['start'], $segments[0]['end']]);
+    }
+
     public function testFailureTextWithQuotesAndInvalidUtf8IsReported(): void
     {
         $id = self::$stack->submit('whisper=fail-quotes');

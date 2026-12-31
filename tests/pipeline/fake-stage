@@ -4,7 +4,8 @@
 #
 # The deliver stage copies the artifact. For the others, the input "audio" is a text file: a line
 # "<stage>=<behavior> [value]" selects what the stage does, and "log=<file>" names a file that gets
-# the stage's name on every run, so tests can count runs.
+# the stage's name on every run, so tests can count runs. A line "<stage>-output=<json>"
+# replaces the output of the stage.
 stage=$1; shift
 if [ "$stage" = deliver ]; then
 	cp "$1" "$1.delivered"
@@ -18,6 +19,7 @@ esac
 log=$(sed -n 's/^log=//p' "$in")
 echo "$stage" >> "$log"
 [ "$stage" != whisper ] || printf '%s\n' "$@" > "$log.whisper"
+custom=$(sed -n "s/^$stage-output=//p" "$in")
 set -- $(sed -n "s/^$stage=//p" "$in")
 case $1 in
 fail-quotes) printf 'bad "path"\\x\nsecond\tline \377\376 end' >&2; exit 3 ;;
@@ -35,3 +37,4 @@ whisper) echo '{"transcription":[{"offsets":{"from":0,"to":900},"text":" hello",
 pyannote) echo '{"segments":[{"start":0,"end":1,"speaker":"SPEAKER_00"}]}' > "$out" ;;
 align) echo '{"words":[{"word":"hello","start":0.25,"end":0.5}]}' > "$out" ;;
 esac
+[ -z "$custom" ] || printf '%s\n' "$custom" > "$out"

@@ -8,6 +8,9 @@ namespace Pherb;
  */
 class TranscriptMerger
 {
+    /** Start of a token that is a word of its own without a space before it. */
+    private const WORD_START = '/^[\p{Ps}\p{Pi}\p{Han}\p{Hiragana}\p{Katakana}\p{Thai}\p{Lao}\p{Khmer}\p{Myanmar}]/u';
+
     /**
      * Merge whisper word timestamps with pyannote speaker segments.
      *
@@ -20,9 +23,13 @@ class TranscriptMerger
         // Extract all words with timestamps from Whisper output
         $words = $this->extractWords($whisperResult);
 
-        // Assign each word to a speaker
+        // Assign each word to a speaker. Its other pieces and its punctuation follow.
+        $speaker = null;
         foreach ($words as &$word) {
-            $word['speaker'] = $this->findSpeaker($word['start'], $word['end'], $speakerSegments);
+            if ($speaker === null || preg_match('/^\s/', $word['raw']) || preg_match(self::WORD_START, $word['raw'])) {
+                $speaker = $this->findSpeaker($word['start'], $word['end'], $speakerSegments);
+            }
+            $word['speaker'] = $speaker;
         }
         unset($word);
 
@@ -32,6 +39,8 @@ class TranscriptMerger
 
     /**
      * Extract flat word list from Whisper verbose_json output.
+     *
+     * 'raw' is the text with the space that separates it from the word before.
      */
     private function extractWords(array $whisperResult): array
     {
@@ -40,9 +49,15 @@ class TranscriptMerger
         $segments = $whisperResult['segments'] ?? [];
         foreach ($segments as $segment) {
             $segmentWords = $segment['words'] ?? [];
-            foreach ($segmentWords as $w) {
+            foreach ($segmentWords as $n => $w) {
+                $text = trim($w['word'] ?? $w['text'] ?? '');
+                $raw = $w['raw'] ?? " {$text}";
+                if ($n === 0 && !preg_match(self::WORD_START, $raw)) {
+                    $raw = ' ' . ltrim($raw);
+                }
                 $words[] = [
-                    'word' => trim($w['word'] ?? $w['text'] ?? ''),
+                    'word' => $text,
+                    'raw' => $raw,
                     'start' => (float)($w['start'] ?? 0),
                     'end' => (float)($w['end'] ?? 0),
                     'probability' => (float)($w['probability'] ?? $w['confidence'] ?? 0),
@@ -87,9 +102,7 @@ class TranscriptMerger
         foreach ($words as $word) {
             if ($currentSegment === null || $word['speaker'] !== $currentSegment['speaker']) {
                 if ($currentSegment !== null) {
-                    $currentSegment['text'] = implode(' ', array_column($currentSegment['words'], 'word'));
-                    $currentSegment['end'] = end($currentSegment['words'])['end'];
-                    $segments[] = $currentSegment;
+                    $segments[] = $this->closeSegment($currentSegment);
                 }
                 $currentSegment = [
                     'start' => $word['start'],
@@ -104,11 +117,23 @@ class TranscriptMerger
 
         // Final segment
         if ($currentSegment !== null) {
-            $currentSegment['text'] = implode(' ', array_column($currentSegment['words'], 'word'));
-            $currentSegment['end'] = end($currentSegment['words'])['end'];
-            $segments[] = $currentSegment;
+            $segments[] = $this->closeSegment($currentSegment);
         }
 
         return $segments;
+    }
+
+    /**
+     * Set the text and the end of a segment from its words.
+     */
+    private function closeSegment(array $segment): array
+    {
+        $segment['text'] = trim(implode('', array_column($segment['words'], 'raw')));
+        $segment['end'] = end($segment['words'])['end'];
+        foreach ($segment['words'] as &$word) {
+            unset($word['raw']);
+        }
+        unset($word);
+        return $segment;
     }
 }

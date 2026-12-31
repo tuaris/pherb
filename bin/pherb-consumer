@@ -429,6 +429,7 @@ class PherbConsumer
             $whisperResult = $this->applyAlignment($whisperResult, $alignedWords);
             $this->logDaemon("[{$jobId}] Applied alignment data");
         }
+        $whisperResult = $this->removeMarks($whisperResult);
 
         // Merge transcript with speaker info
         $segments = ($diarize && !empty($speakerSegments))
@@ -532,6 +533,7 @@ class PherbConsumer
                 }
                 $words[] = [
                     'word' => $text,
+                    'raw' => $token['text'],
                     'start' => ($token['offsets']['from'] ?? 0) / 1000.0,
                     'end' => ($token['offsets']['to'] ?? 0) / 1000.0,
                     'probability' => (float)($token['p'] ?? 0),
@@ -609,6 +611,22 @@ class PherbConsumer
                 }
                 $alignIndex++;
             }
+        }
+        return $whisperResult;
+    }
+
+    /**
+     * Remove Whisper's control tokens, such as [_BEG_] and [_TT_175], from the words.
+     *
+     * The alignment output has an entry for each of them, so apply it first.
+     */
+    private function removeMarks(array $whisperResult): array
+    {
+        foreach ($whisperResult['segments'] ?? [] as $n => $seg) {
+            $whisperResult['segments'][$n]['words'] = array_values(array_filter(
+                $seg['words'] ?? [],
+                fn (array $w) => !preg_match('/^\[_\w+\]$/D', trim($w['word'] ?? $w['text'] ?? ''))
+            ));
         }
         return $whisperResult;
     }
