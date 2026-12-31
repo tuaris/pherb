@@ -65,7 +65,7 @@ curl -X POST http://localhost/api/v1/jobs \
 | POST | /api/v1/jobs | Submit a transcription job |
 | GET | /api/v1/jobs/{id} | Get job status |
 | GET | /api/v1/jobs | List recent jobs |
-| GET | /api/v1/health | Health check |
+| GET | /api/v1/health | Health check, including NATS |
 
 ## Output Formats
 

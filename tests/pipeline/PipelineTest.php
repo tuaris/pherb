@@ -267,6 +267,46 @@ final class PipelineTest extends TestCase
         $this->assertSame('completed', self::$stack->settle($answer['job_id'], 40)['status']);
     }
 
+    public function testWorkersStartedBeforeTheConsumerWaitForTheStream(): void
+    {
+        foreach (['consumer', ...array_map(fn ($stage) => "worker-{$stage}", Stack::STAGES)] as $name) {
+            self::$stack->stop($name);
+        }
+        self::$stack->nats('stream', 'rm', 'PHERB', '--force');
+        foreach (Stack::STAGES as $stage) {
+            self::$stack->startWorker($stage);
+        }
+        sleep(3);
+        self::$stack->startConsumer();
+        $this->assertSame('completed', self::$stack->settle(self::$stack->submit('', publish: false), 15)['status']);
+        $this->assertStringContainsString('waiting for stream PHERB', self::$stack->log('worker-convert'));
+    }
+
+    public function testHealthCheckReportsNats(): void
+    {
+        self::$stack->startApi();
+        $expect = function (string $status, string $nats) {
+            $health = self::$stack->health();
+            $this->assertSame([200, $status, $nats], [$health['http'], $health['status'], $health['nats'] ?? null]);
+            $this->assertLessThan(4, $health['seconds']);
+        };
+        $expect('ok', 'ok');
+        self::$stack->stop('consumer');
+        self::$stack->nats('stream', 'rm', 'PHERB', '--force');
+        $expect('degraded', 'no_stream');
+        self::$stack->stop('nats');
+        $expect('degraded', 'unavailable');
+        $silent = stream_socket_server('tcp://127.0.0.1:' . self::$stack->natsPort);
+        $expect('degraded', 'unavailable');
+        fclose($silent);
+        self::$stack->startNats(jetStream: false);
+        $expect('degraded', 'unavailable');
+        self::$stack->stop('nats');
+        self::$stack->startNats();
+        self::$stack->startConsumer();
+        Stack::until(fn () => self::$stack->health()['status'] === 'ok', 10, 'the health check to recover');
+    }
+
     public function testWaitingWorkerSleeps(): void
     {
         $before = self::$stack->sleeps('worker-whisper');

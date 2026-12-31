@@ -22,8 +22,11 @@ class JetStream
     private const PULL_EXPIRES = 5;
     /** Seconds to wait for a reply. Longer than a pull, which is silent while it waits. */
     private const REPLY_TIMEOUT = 8;
+    /** Seconds to wait for each reply in a health check. */
+    private const CHECK_TIMEOUT = 2;
 
     private const ERROR_CONSUMER_NOT_FOUND = 10014;
+    private const ERROR_STREAM_NOT_FOUND = 10059;
 
     /** @var array<string, array{queue: Queue, batch: int, open: int, deadline: float}> by consumer */
     private array $pulls = [];
@@ -32,13 +35,13 @@ class JetStream
     {
     }
 
-    public static function connect(string $host, int $port, string $name): self
+    public static function connect(string $host, int $port, string $name, float $timeout = self::REPLY_TIMEOUT): self
     {
         $client = new Client(new Configuration(
             host: $host,
             port: $port,
             reconnect: false,
-            timeout: self::REPLY_TIMEOUT,
+            timeout: $timeout,
         ));
         $client->setName($name);
         $client->skipInvalidMessages(true);
@@ -46,6 +49,23 @@ class JetStream
             throw new \RuntimeException("NATS at {$host}:{$port} does not answer");
         }
         return new self($client);
+    }
+
+    /**
+     * Check that messages can be stored. The one method that reports failure as its result.
+     *
+     * @return string 'ok', 'no_stream' if pherb-consumer has not created the stream, or 'unavailable'
+     */
+    public static function check(string $host, int $port): string
+    {
+        try {
+            $connection = self::connect($host, $port, 'pherb-health', self::CHECK_TIMEOUT);
+            $info = $connection->client->api('STREAM.INFO.' . self::STREAM);
+            $connection->disconnect();
+            return $info?->getValue('config.name') === self::STREAM ? 'ok' : 'unavailable';
+        } catch (\Throwable $e) {
+            return $e->getCode() === self::ERROR_STREAM_NOT_FOUND ? 'no_stream' : 'unavailable';
+        }
     }
 
     public function disconnect(): void

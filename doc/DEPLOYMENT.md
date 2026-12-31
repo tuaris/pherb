@@ -272,10 +272,18 @@ must apply a REINPLACE_CMD to change `/../system` to `/system`.
 
 ## Troubleshooting
 
+### Health check
+
+`GET /api/v1/health` answers 200 while the API is in service. Monitoring must read `status`: with
+`degraded`, jobs are accepted but wait, and `nats` tells why. `unavailable` means that NATS does
+not answer, `no_stream` that `pherb-consumer` has not created the `PHERB` stream.
+
 ### Worker not processing jobs
 
 1. Check NATS connectivity: `tail /var/log/pherb_worker.log`
-2. Verify pull consumer: look for `pull consumer ready, waiting for jobs...`
+2. Verify pull consumer: look for `pull consumer ready, waiting for jobs...`. With
+   `waiting for stream PHERB`, start `pherb-consumer`, which creates the stream. A worker waits
+   about 2 minutes for it, then exits.
 3. Check consumer pending: `nats consumer info PHERB pherb-stage-whisper`
 4. Check stream messages: `nats stream info PHERB`
 

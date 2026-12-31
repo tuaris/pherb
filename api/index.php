@@ -35,10 +35,13 @@ $audioBasePath = getenv('PHERB_AUDIO_PATH') ?: ($SETTINGS ? $SETTINGS->getString
 $api = new \EnchiladaREST\EnchiladaREST('/api/v1');
 $api->enableCors(['origins' => '*']);
 
-// Health check
-$api->get('/health', function($req, $res) {
+// Health check. Without NATS the API still accepts jobs, which run once NATS is back. The answer
+// is therefore 200 with status "degraded", so that a proxy keeps the API in service.
+$api->get('/health', function($req, $res) use ($natsHost, $natsPort) {
+    $nats = \Pherb\JetStream::check($natsHost, (int)$natsPort);
     $res->success([
-        'status' => 'ok',
+        'status' => $nats === 'ok' ? 'ok' : 'degraded',
+        'nats' => $nats,
         'version' => APPLICATION_VERSION,
         'timestamp' => date('c'),
     ]);

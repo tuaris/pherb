@@ -33,6 +33,8 @@ const config_path_default = "/usr/local/etc/pherb/worker.conf";
 
 const connect_attempts_max = 24;
 const connect_retry = zio.Duration.fromSeconds(5);
+const subscribe_attempts_max = 24;
+const subscribe_retry = zio.Duration.fromSeconds(5);
 /// A request the server forgot, for example in a restart, is given up after twice this time.
 const fetch_expires_ms = 10_000;
 const fetch_retry = zio.Duration.fromSeconds(1);
@@ -74,16 +76,7 @@ pub fn main() !void {
     try connect(&connection, config.nats_url);
 
     const js = nats.JetStream.init(&connection, .{});
-    const subscription = js.pullSubscribe(config.subject, config.consumer, .{
-        .stream = config.stream,
-        .config = .{
-            .ack_wait = @as(u64, config.ack_wait_s) * std.time.ns_per_s,
-            .filter_subject = config.subject,
-        },
-    }) catch |err| {
-        log.err("cannot subscribe to {s}: {}", .{ config.subject, err });
-        std.process.exit(1);
-    };
+    const subscription = try subscribe(&js, &config);
     defer subscription.deinit();
 
     var worker: Worker = .{
@@ -129,6 +122,45 @@ fn connect(connection: *nats.Connection, url: []const u8) !void {
     }
     log.err("cannot connect to NATS at {s}", .{url});
     std.process.exit(1);
+}
+
+/// Subscribe to the stage. pherb-consumer creates the stream, and it may start after the worker.
+fn subscribe(js: *const nats.JetStream, config: *const Config) !*nats.PullSubscription {
+    for (1..subscribe_attempts_max + 1) |attempt| {
+        if (js.pullSubscribe(config.subject, config.consumer, .{
+            .stream = config.stream,
+            .config = .{
+                .ack_wait = @as(u64, config.ack_wait_s) * std.time.ns_per_s,
+                .filter_subject = config.subject,
+            },
+        })) |subscription| {
+            return subscription;
+        } else |err| {
+            if (!isTemporary(err)) {
+                log.err("cannot subscribe to {s}: {}", .{ config.subject, err });
+                std.process.exit(1);
+            }
+            log.warn("waiting for stream {s} ({d}/{d}): {}", .{
+                config.stream, attempt, subscribe_attempts_max, err,
+            });
+        }
+        try zio.sleep(subscribe_retry);
+    }
+    log.err("stream {s} is not available, is pherb-consumer running?", .{config.stream});
+    std.process.exit(1);
+}
+
+/// Whether a failed subscription can succeed later without a change to the configuration.
+fn isTemporary(err: anyerror) bool {
+    return switch (err) {
+        error.StreamNotFound,
+        // JetStream is still starting, or the connection was lost and is being restored.
+        error.ClusterNotAvail,
+        error.NoResponders,
+        error.Timeout,
+        => true,
+        else => false,
+    };
 }
 
 const Worker = struct {
@@ -290,6 +322,13 @@ test {
     _ = config_file;
     _ = message;
     _ = process;
+}
+
+test "only a missing stream or an unavailable server is worth waiting for" {
+    try std.testing.expect(isTemporary(error.StreamNotFound));
+    try std.testing.expect(isTemporary(error.NoResponders));
+    try std.testing.expect(!isTemporary(error.ConsumerCreate));
+    try std.testing.expect(!isTemporary(error.AuthorizationViolation));
 }
 
 test "collectOutput moves the output and reports what is missing" {

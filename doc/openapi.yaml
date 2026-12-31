@@ -16,20 +16,30 @@ paths:
       summary: Health check
       responses:
         '200':
-          description: OK
+          description: The API is in service. Read `status` to learn whether jobs can run.
           content:
             application/json:
               schema:
                 type: object
                 properties:
-                  status:
-                    type: string
-                    example: ok
-                  version:
-                    type: string
-                  timestamp:
-                    type: string
-                    format: date-time
+                  success:
+                    type: boolean
+                  data:
+                    type: object
+                    properties:
+                      status:
+                        type: string
+                        enum: [ok, degraded]
+                        description: With `degraded`, jobs are accepted and run once NATS is back.
+                      nats:
+                        type: string
+                        enum: [ok, no_stream, unavailable]
+                        description: "`no_stream` means that pherb-consumer has not created the stream."
+                      version:
+                        type: string
+                      timestamp:
+                        type: string
+                        format: date-time
 
   /jobs:
     post:

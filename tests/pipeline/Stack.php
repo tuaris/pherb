@@ -77,9 +77,10 @@ final class Stack
         }, 30, 'MariaDB');
     }
 
-    public function startNats(): void
+    public function startNats(bool $jetStream = true): void
     {
-        $this->spawn('nats', ['nats-server', '-a', '127.0.0.1', '-p', (string)$this->natsPort, '-m', (string)$this->natsHttpPort, '-js', '-sd', "{$this->dir}/js"]);
+        $this->spawn('nats', ['nats-server', '-a', '127.0.0.1', '-p', (string)$this->natsPort, '-m', (string)$this->natsHttpPort,
+            ...($jetStream ? ['-js', '-sd', "{$this->dir}/js"] : [])]);
         self::until(fn () => @file_get_contents("http://127.0.0.1:{$this->natsHttpPort}/healthz"), 10, 'NATS');
     }
 
@@ -100,6 +101,15 @@ final class Stack
         $options = ['method' => 'POST', 'header' => 'Content-Type: application/json', 'content' => json_encode($body), 'ignore_errors' => true];
         $answer = file_get_contents("http://127.0.0.1:{$this->apiPort}/api/v1{$path}", false, stream_context_create(['http' => $options]));
         return json_decode($answer, true) ?? throw new RuntimeException("API: {$answer}");
+    }
+
+    /** The answer of the health check, with the HTTP status and the seconds it took. */
+    public function health(): array
+    {
+        $started = microtime(true);
+        $answer = file_get_contents("http://127.0.0.1:{$this->apiPort}/api/v1/health", false, stream_context_create(['http' => ['ignore_errors' => true]]));
+        $data = json_decode($answer, true)['data'] ?? throw new RuntimeException("API: {$answer}");
+        return $data + ['http' => (int)explode(' ', http_get_last_response_headers()[0])[1], 'seconds' => microtime(true) - $started];
     }
 
     private function environment(): array
