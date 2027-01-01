@@ -13,6 +13,10 @@ final class Stack
     public const TIME_LIMIT_S = 8;
     public const STAGES = ['convert', 'whisper', 'pyannote', 'align', 'deliver'];
 
+    /** USE_PHP of www/pherb-consumer and www/pherb-api, without json, which is always there */
+    private const CONSUMER_EXTENSIONS = ['curl', 'pcntl', 'pdo', 'pdo_mysql', 'posix'];
+    private const API_EXTENSIONS = ['curl', 'filter', 'pdo', 'pdo_mysql'];
+
     public readonly string $dir;
     public readonly int $natsPort;
     public readonly int $natsHttpPort;
@@ -90,7 +94,7 @@ final class Stack
 
     public function startConsumer(array $env = []): void
     {
-        $this->spawn('consumer', ['php', "{$this->root}/bin/pherb-consumer"], $env + $this->environment());
+        $this->spawn('consumer', ['php', "{$this->root}/bin/pherb-consumer"], $env + $this->extensions(self::CONSUMER_EXTENSIONS) + $this->environment());
     }
 
     /** Start the consumer anew with telemetry sent to an address. */
@@ -129,7 +133,7 @@ final class Stack
 
     public function startApi(array $env = []): void
     {
-        $this->spawn('api', ['php', '-S', "127.0.0.1:{$this->apiPort}", "{$this->root}/api/index.php"], $env + $this->environment());
+        $this->spawn('api', ['php', '-S', "127.0.0.1:{$this->apiPort}", "{$this->root}/api/index.php"], $env + $this->extensions(self::API_EXTENSIONS) + $this->environment());
         self::until(fn () => @fsockopen('127.0.0.1', $this->apiPort), 10, 'the API');
     }
 
@@ -395,6 +399,17 @@ final class Stack
             usleep(50_000);
         }
         return $result;
+    }
+
+    /** Let PHP load only these extensions, so a test fails if Pherb needs one that its port does not install. */
+    private function extensions(array $names): array
+    {
+        $folder = $this->dir . '/php-' . implode('-', $names);
+        if (!is_dir($folder)) {
+            mkdir($folder);
+            file_put_contents("{$folder}/extensions.ini", implode('', array_map(fn ($name) => "extension={$name}\n", $names)));
+        }
+        return ['PHP_INI_SCAN_DIR' => $folder];
     }
 
     private function spawn(string $name, array $command, array $env = []): void

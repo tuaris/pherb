@@ -15,18 +15,23 @@ final class WhisperOutput
      */
     public static function decode(string $json): ?array
     {
-        if (mb_check_encoding($json, 'UTF-8')) {
+        if (self::isValid($json)) {
             $data = json_decode($json, true);
             return is_array($data) ? $data : null;
         }
         // Read every byte as a character of its own, then turn these characters back into bytes
-        $data = json_decode(mb_convert_encoding($json, 'UTF-8', 'ISO-8859-1'), true);
+        $characters = [];
+        for ($byte = 0x80; $byte <= 0xFF; $byte++) {
+            $characters[chr($byte)] = chr(0xC0 | $byte >> 6) . chr(0x80 | $byte & 0x3F);
+        }
+        $data = json_decode(strtr($json, $characters), true);
         if (!is_array($data)) {
             return null;
         }
-        array_walk_recursive($data, function (mixed &$value): void {
+        $bytes = array_flip($characters);
+        array_walk_recursive($data, function (mixed &$value) use ($bytes): void {
             if (is_string($value)) {
-                $value = mb_convert_encoding($value, 'ISO-8859-1', 'UTF-8');
+                $value = strtr($value, $bytes);
             }
         });
         return $data;
@@ -50,10 +55,10 @@ final class WhisperOutput
                     $last['raw'] .= $text;
                     $last['end'] = $word['end'] ?? $last['end'];
                     $last['probability'] = min($last['probability'] ?? 0, $word['probability'] ?? 0);
-                    $open = !mb_check_encoding($last['raw'], 'UTF-8');
+                    $open = !self::isValid($last['raw']);
                     unset($last);
                 } else {
-                    $open = !mb_check_encoding($text, 'UTF-8');
+                    $open = !self::isValid($text);
                     $words[] = $open ? ['raw' => $text] + $word : $word;
                 }
             }
@@ -67,6 +72,11 @@ final class WhisperOutput
             $segment['words'] = $words;
         }
         return $segments;
+    }
+
+    private static function isValid(string $text): bool
+    {
+        return preg_match('//u', $text) === 1;
     }
 
     private static function replaceInvalidBytes(string $text): string
