@@ -3,11 +3,13 @@
 # See tests/pipeline/Stack.php for the environment variables.
 cd "$(dirname "$0")/.." || exit 1
 status=0
-phpunit --no-configuration --do-not-cache-result --list-tests tests/pipeline/PipelineTest.php |
-	sed -n 's/^ *- PipelineTest:://p' |
-	xargs -n 1 -P "${JOBS:-5}" sh -c '
-		if out=$(phpunit --no-configuration --do-not-cache-result --filter "/::$1\$/" tests/pipeline/PipelineTest.php 2>&1)
-		then echo "ok      $1"
-		else printf "FAILED  %s\n%s\n" "$1" "$out"; exit 1
+for file in tests/pipeline/*Test.php; do
+	phpunit --no-configuration --do-not-cache-result --list-tests "$file" |
+		sed -n "s|^ *- [A-Za-z]*Test::|$file |p"
+done |
+	xargs -n 2 -P "${JOBS:-5}" sh -c '
+		if out=$(phpunit --no-configuration --do-not-cache-result --filter "/::$2\$/" "$1" 2>&1)
+		then echo "ok      $2"
+		else printf "FAILED  %s\n%s\n" "$2" "$out"; exit 1
 		fi' sh || status=1
 exit $status

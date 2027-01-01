@@ -4,7 +4,7 @@
 #
 # The deliver stage copies the artifact. For the others, the input "audio" is a text file: a line
 # "<stage>=<behavior> [value]" selects what the stage does, and "log=<file>" names a file that gets
-# the stage's name on every run, so tests can count runs. A line "<stage>-output=<json>"
+# the stage's name on every run, so tests can count runs. The arguments go to "<log>.<stage>". A line "<stage>-output=<json>"
 # replaces the output of the stage. The file "timeline" beside the log gets a line
 # "start|end <stage> <log> <threads>" from every run that is not stopped.
 export LC_ALL=C  # outputs can contain bytes that are not UTF-8
@@ -23,7 +23,7 @@ timeline="${log%/*}/timeline"
 trap 'echo "end $stage $log $threads" >> "$timeline"' EXIT
 echo "start $stage $log $threads" >> "$timeline"
 echo "$stage" >> "$log"
-[ "$stage" != whisper ] || printf '%s\n' "$@" > "$log.whisper"
+printf '%s\n' "$@" > "$log.$stage"
 custom=$(sed -n "s/^$stage-output=//p" "$in")
 set -- $(sed -n "s/^$stage=//p" "$in")
 case $1 in
