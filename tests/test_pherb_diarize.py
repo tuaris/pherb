@@ -31,6 +31,9 @@ class FakePipeline:
 
 
 class Step(unittest.TestCase):
+    def test_short_recordings_keep_the_step_of_pyannote(self):
+        self.assertEqual([0.1, 0.1, 0.25, 0.25], [pd.choose_step(seconds) for seconds in (5, 119.9, 120, 3600)])
+
     def test_brief_speakers_need_fewer_windows(self):
         pipeline = FakePipeline({"method": "centroid", "min_cluster_size": 12, "threshold": 0.7})
         pd.set_step(pipeline, 0.25)

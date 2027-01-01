@@ -11,7 +11,8 @@ Environment variables (optional):
     HF_TOKEN          — HuggingFace auth token (for gated models)
     PYANNOTE_MODEL    — model name (default: pyannote/speaker-diarization-3.1)
     PYANNOTE_STEP     — distance between the windows pyannote looks at, as a part of their length
-                        (default: 0.25). 0.1 is pyannote's own, and takes 2.5 times longer.
+                        (default: 0.25, or 0.1 for recordings under 2 minutes). 0.1 is pyannote's
+                        own, and takes 2.5 times longer.
 """
 
 import json
@@ -22,6 +23,11 @@ import sys
 def limit_threads(count):
     """Limit the math libraries. They read this once, when they are imported."""
     os.environ["OMP_NUM_THREADS"] = str(int(count))
+
+
+def choose_step(seconds):
+    """A short recording has so few windows that two odd ones would count as another person."""
+    return 0.25 if seconds >= 120 else 0.1
 
 
 def set_step(pipeline, step):
@@ -57,11 +63,11 @@ def main():
     model_name = os.environ.get("PYANNOTE_MODEL", "pyannote/speaker-diarization-3.1")
     hf_token = os.environ.get("HF_TOKEN") or None
 
-    from pyannote.audio import Pipeline
+    from pyannote.audio import Audio, Pipeline
 
     pipeline = Pipeline.from_pretrained(model_name, token=hf_token)
 
-    set_step(pipeline, float(os.environ.get("PYANNOTE_STEP") or 0.25))
+    set_step(pipeline, float(os.environ.get("PYANNOTE_STEP") or choose_step(Audio().get_duration(audio_path))))
 
     result = pipeline(audio_path)
 
