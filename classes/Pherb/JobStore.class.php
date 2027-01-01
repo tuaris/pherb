@@ -10,6 +10,9 @@ class JobStore
     private const EXPIRED = "status IN ('completed', 'failed')
         AND COALESCE(completed_at, stage_at, started_at, created_at) < DATE_SUB(NOW(), INTERVAL :ttl DAY)";
 
+    /** A job that ends has its callback due at once, if it has an address for it. */
+    private const CALLBACK_DUE = "callback_at = IF(callback_url <> '', NOW(), NULL), callback_tries = 0";
+
     private \PDO $db;
 
     public function __construct(\PDO $db)
@@ -123,7 +126,8 @@ class JobStore
     }
 
     /**
-     * Queue a failed job again as a new attempt, so it can be resumed.
+     * Queue a failed job again as a new attempt, so it can be resumed. A callback about the
+     * failure that is still due is dropped.
      *
      * @return int Number of rows affected (0 if job was not in failed state)
      */
@@ -131,7 +135,7 @@ class JobStore
     {
         $stmt = $this->db->prepare(
             "UPDATE jobs SET status = 'queued', attempt = attempt + 1, stage_seq = NULL, stage_at = NULL,
-                error_message = NULL, completed_at = NULL
+                error_message = NULL, completed_at = NULL, callback_at = NULL
              WHERE id = :id AND status = 'failed'"
         );
         $stmt->execute(['id' => $id]);
@@ -146,7 +150,8 @@ class JobStore
     public function markCompleted(string $id, string $resultPath): int
     {
         $stmt = $this->db->prepare(
-            "UPDATE jobs SET status = 'completed', result_path = :result_path, completed_at = NOW()
+            "UPDATE jobs SET status = 'completed', result_path = :result_path, completed_at = NOW(),
+                " . self::CALLBACK_DUE . "
              WHERE id = :id AND status = 'processing'"
         );
         $stmt->execute(['id' => $id, 'result_path' => $resultPath]);
@@ -161,7 +166,8 @@ class JobStore
      */
     public function markFailed(string $id, string $errorMessage, ?int $stageSequence = null): int
     {
-        $sql = "UPDATE jobs SET status = 'failed', error_message = :error, completed_at = NOW()
+        $sql = "UPDATE jobs SET status = 'failed', error_message = :error, completed_at = NOW(),
+                    " . self::CALLBACK_DUE . "
                 WHERE id = :id AND status = 'processing'";
         $params = ['id' => $id, 'error' => $errorMessage];
         if ($stageSequence !== null) {
@@ -171,6 +177,44 @@ class JobStore
         $stmt = $this->db->prepare($sql);
         $stmt->execute($params);
         return $stmt->rowCount();
+    }
+
+    /**
+     * The jobs whose callback is due, the longest waiting first.
+     */
+    public function listDueCallbacks(): array
+    {
+        return $this->db->query('SELECT * FROM jobs WHERE callback_at <= NOW() ORDER BY callback_at LIMIT 100')
+            ->fetchAll(\PDO::FETCH_ASSOC);
+    }
+
+    /**
+     * Record that the callback of a job from listDueCallbacks() is about to be sent.
+     *
+     * @param int|null $retrySeconds Time until it is due again, or null if this is the last try
+     * @return bool False if the job was retried or the callback claimed in the meantime
+     */
+    public function claimCallback(array $job, ?int $retrySeconds): bool
+    {
+        $stmt = $this->db->prepare(
+            "UPDATE jobs SET callback_at = DATE_ADD(NOW(), INTERVAL :delay SECOND), callback_tries = callback_tries + 1
+             WHERE id = :id AND attempt = :attempt AND callback_tries = :tries AND callback_at IS NOT NULL"
+        );
+        $stmt->execute(['delay' => $retrySeconds, 'id' => $job['id'], 'attempt' => $job['attempt'], 'tries' => $job['callback_tries']]);
+        return $stmt->rowCount() > 0;
+    }
+
+    /**
+     * Record that the address accepted the callback, unless the job was retried in the meantime.
+     *
+     * @param array $job The job as it was given to claimCallback()
+     */
+    public function markCallbackSent(array $job): void
+    {
+        $stmt = $this->db->prepare(
+            "UPDATE jobs SET callback_at = NULL WHERE id = :id AND attempt = :attempt AND callback_tries = :tries + 1"
+        );
+        $stmt->execute(['id' => $job['id'], 'attempt' => $job['attempt'], 'tries' => $job['callback_tries']]);
     }
 
     /**

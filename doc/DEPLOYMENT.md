@@ -116,6 +116,14 @@ A stage whose worker is down keeps waiting. A command that never ends is stopped
 worker's `time_limit`. After losing NATS or the database, the consumer reconnects with a delay
 of 1 to 30 seconds and the workers reconnect without a limit.
 
+## Callbacks
+
+When a job with a `callback_url` ends, `callback_at` in the jobs table says when its callback is due.
+The consumer sends each callback in a process of its own, up to 8 at once, so a slow address holds up
+neither jobs nor other callbacks. Without a 2xx answer within 10 seconds it tries again after 30 s,
+2 min, 10 min, 1 h, 6 h and 24 h, also if the consumer was restarted, and then gives up. Each failure is
+in the log. Retrying a failed job drops a callback about the failure that is still due.
+
 ## Pipeline Flow
 
 ```
@@ -234,6 +242,9 @@ All services monitored via monit (`/usr/local/etc/monit.d/`):
    jexec pherb pkg update && jexec pherb pkg upgrade pherb-consumer
    jexec pherb service pherb_consumer start
    ```
+
+The consumer applies new database migrations when it starts. Start it before an API of the same
+release, which needs them.
 
 ## Upgrading from 0.5 to 0.8
 

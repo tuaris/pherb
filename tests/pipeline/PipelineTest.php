@@ -442,6 +442,91 @@ final class PipelineTest extends TestCase
         $this->assertStringContainsString('without reporting a result', self::$stack->callbacks($id)[0]['error']);
     }
 
+    public function testSlowCallbackHoldsUpNothing(): void
+    {
+        $slow = self::$stack->submitWithCallback(self::$stack->silentAddress($socket));
+        Stack::until(fn () => self::$stack->job($slow)['status'] === 'completed', 8, 'the first job');
+        $started = microtime(true);
+        $next = self::$stack->submitWithCallback(self::$stack->startReceiver());
+        Stack::until(fn () => self::$stack->callbacks($next), 8, 'the callback of the next job');
+        $this->assertLessThan(6, microtime(true) - $started, 'the slow callback takes 10 s');
+        Stack::until(fn () => count(self::$stack->sendingPids()) === 1, 3, 'the process of the quick callback to end');
+
+        [$sender] = self::$stack->sendingPids();
+        self::$stack->stop('consumer');
+        $this->assertSame('', trim((string)shell_exec("ps -o pid= -p {$sender}")), 'the sending process is stopped too');
+        $this->assertNotNull(self::$stack->job($slow)['callback_at'], 'it is sent again after a restart');
+    }
+
+    public function testFailedCallbackIsSentAgain(): void
+    {
+        $id = self::$stack->submitWithCallback(self::$stack->startReceiver(500));
+        Stack::until(fn () => str_contains(self::$stack->log('consumer'), "[{$id}] Callback failed"), 10, 'the first try');
+        $job = self::$stack->job($id);
+        $wait = strtotime($job['callback_at']) - strtotime($job['completed_at']);
+        $this->assertSame('completed', $job['status']);
+        $this->assertEqualsWithDelta(30, $wait, 2);
+
+        self::$stack->receiverAnswers(204);
+        self::$stack->hastenCallback($id);
+        Stack::until(fn () => self::$stack->job($id)['callback_at'] === null, 8, 'the second try');
+        sleep(3);
+        $callbacks = self::$stack->callbacks($id);
+        $this->assertCount(2, $callbacks, 'nothing is sent after it was accepted');
+        $this->assertSame($callbacks[0], $callbacks[1]);
+        $this->assertStringContainsString('HTTP 500 (next try 30 s', self::$stack->log('consumer'));
+    }
+
+    public function testCallbackSurvivesAKilledConsumer(): void
+    {
+        $id = self::$stack->submitWithCallback(self::$stack->silentAddress($socket));
+        Stack::until(fn () => (self::$stack->job($id)['callback_tries'] ?? 0) > 0, 10, 'the first try');
+        self::$stack->stop('consumer', SIGKILL);
+        self::$stack->db->prepare('UPDATE jobs SET callback_url = ? WHERE id = ?')->execute([self::$stack->startReceiver(), $id]);
+        self::$stack->hastenCallback($id);
+        self::$stack->startConsumer();
+        Stack::until(fn () => self::$stack->callbacks($id), 10, 'the callback');
+        $this->assertSame('completed', self::$stack->callbacks($id)[0]['status']);
+    }
+
+    public function testCallbackIsGivenUpAfterTheLastTry(): void
+    {
+        $id = self::$stack->submitWithCallback(self::$stack->startReceiver(404));
+        for ($try = 1; $try <= 7; $try++) {
+            Stack::until(fn () => count(self::$stack->callbacks($id)) === $try, 8, "try {$try}");
+            self::$stack->hastenCallback($id);
+        }
+        Stack::until(fn () => str_contains(self::$stack->log('consumer'), 'giving up'), 5, 'the end');
+        $this->assertSame([null, 7], [self::$stack->job($id)['callback_at'], (int)self::$stack->job($id)['callback_tries']]);
+    }
+
+    public function testRetryDropsTheCallbackAboutTheFailure(): void
+    {
+        self::$stack->startApi();
+        $id = self::$stack->submitWithCallback(self::$stack->startReceiver(500), 'whisper=fail-once');
+        Stack::until(fn () => str_contains(self::$stack->log('consumer'), "[{$id}] Callback failed"), 10, 'the first try');
+        self::$stack->stop('worker-whisper');
+        self::$stack->post("/jobs/{$id}/retry", []);
+        $this->assertNull(self::$stack->job($id)['callback_at']);
+        self::$stack->receiverAnswers(200);
+        self::$stack->startWorker('whisper');
+        Stack::until(fn () => count(self::$stack->callbacks($id)) > 1, 10, 'the callback about the completion');
+        $this->assertSame(['failed', 'completed'], array_column(self::$stack->callbacks($id), 'status'));
+    }
+
+    public function testCallbacksAreSentByALimitedNumberOfProcesses(): void
+    {
+        $url = self::$stack->silentAddress($socket);
+        $ids = array_map(fn () => self::$stack->submit('', [], false), range(1, 10));
+        $in = "('" . implode("','", $ids) . "')";
+        self::$stack->db->exec("UPDATE jobs SET status = 'completed', completed_at = NOW(), callback_url = '{$url}', callback_at = NOW() WHERE id IN {$in}");
+        Stack::until(fn () => count(self::$stack->sendingPids()) === 8, 6, 'eight processes');
+        $tried = fn () => (int)self::$stack->db->query("SELECT COUNT(*) FROM jobs WHERE callback_tries = 1 AND id IN {$in}")->fetchColumn();
+        $this->assertSame(8, $tried());
+        Stack::until(fn () => $tried() === 10, 15, 'the other two');
+        $this->assertLessThanOrEqual(8, count(self::$stack->sendingPids()));
+    }
+
     public function testWhisperGetsLanguageTaskAndPrompt(): void
     {
         self::$stack->startApi();

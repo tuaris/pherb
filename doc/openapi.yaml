@@ -96,7 +96,8 @@ paths:
                   description: >-
                     Optional address that gets a POST request when the job is completed or failed. The body has
                     `job_id`, `status`, `result_path` (null for a failed job), `completed_at` and, for a failed
-                    job, `error`. A job that is retried reports again.
+                    job, `error`. A job that is retried reports again. A request without a 2xx answer within 10 seconds
+                    is sent again, up to 6 times over about 31 hours, so the same report can arrive twice.
       responses:
         '202':
           description: Job accepted

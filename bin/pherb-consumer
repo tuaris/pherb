@@ -17,6 +17,7 @@ require_once __DIR__ . '/../system/bootstrap.inc.php';
 
 use Enchilada\Config\IniConfig;
 use Basis\Nats\Message\Msg;
+use Pherb\CallbackSender;
 use Pherb\JetStream;
 use Pherb\JobOptions;
 use Pherb\JobStore;
@@ -36,6 +37,9 @@ use Pherb\OutputFormatter;
  *   message that is settled while no event is left to handle has therefore been lost.
  *
  * recoverJobs() applies both rules regularly, so every job ends as completed or failed.
+ *
+ * A job that ends with a callback address has a callback due. It is sent by another process and
+ * tried again until the address accepts it or CALLBACK_RETRY_DELAYS ends.
  */
 class PherbConsumer
 {
@@ -44,6 +48,9 @@ class PherbConsumer
     private const JOBS = 'pherb-jobs';
     private const EVENTS = 'pherb-pipeline';
     private const RECONNECT_DELAY_MAX = 30;
+
+    /** Seconds from each try of a callback to the next. Longer than a try can take. */
+    private const CALLBACK_RETRY_DELAYS = [30, 120, 600, 3600, 21600, 86400];
 
     /** Stages sent to workers, with the suffix of the output file each one writes. */
     private const STAGE_OUTPUTS = [
@@ -56,6 +63,9 @@ class PherbConsumer
     private ?JetStream $stream = null;
     private JobStore $jobStore;
     private PipelineDispatcher $dispatcher;
+    private CallbackSender $callbacks;
+    /** Whether a callback may be due */
+    private bool $callbacksDue = false;
     private TranscriptMerger $merger;
     private OutputFormatter $formatter;
     private string $audioBasePath;
@@ -96,6 +106,7 @@ class PherbConsumer
 
         // Initialize service clients
         $this->dispatcher = new PipelineDispatcher($this->natsHost, $this->natsPort);
+        $this->callbacks = new CallbackSender(__FILE__);
         $this->merger = new TranscriptMerger();
         $this->formatter = new OutputFormatter();
 
@@ -338,7 +349,7 @@ class PherbConsumer
             'job.pipeline_duration_ms' => $this->popStageDuration($jobId, 'pipeline'),
         ]);
         unset($this->resultAttributes[$jobId]);
-        $this->sendCallback($this->jobStore->get($jobId));
+        $this->callbacksDue = true;
     }
 
     private function completeJob(array $job, string $resultPath): void
@@ -355,7 +366,7 @@ class PherbConsumer
             'job.pipeline_duration_ms' => $this->popStageDuration($jobId, 'pipeline'),
         ] + ($this->resultAttributes[$jobId] ?? []));
         unset($this->resultAttributes[$jobId]);
-        $this->sendCallback($this->jobStore->get($jobId));
+        $this->callbacksDue = true;
     }
 
     /**
@@ -642,39 +653,36 @@ class PherbConsumer
     }
 
     /**
-     * Tell the job's callback address, if it has one, that the job is completed or failed.
+     * Note which callbacks have ended, then start those that are due.
+     *
+     * The next try is recorded before a callback is sent, so one that is interrupted is sent again.
      */
-    private function sendCallback(array $job): void
+    private function sendCallbacks(): void
     {
-        $url = $job['callback_url'];
-        if (empty($url)) {
+        foreach ($this->callbacks->takeFinished() as [$job, $accepted, $report]) {
+            $this->callbacksDue = true;
+            if ($accepted) {
+                $this->jobStore->markCallbackSent($job);
+                $this->logDaemon("[{$job['id']}] Callback sent to {$job['callback_url']}: {$report}");
+            } else {
+                $delay = self::CALLBACK_RETRY_DELAYS[(int)$job['callback_tries']] ?? null;
+                $this->logDaemon("[{$job['id']}] Callback failed to {$job['callback_url']}: {$report} ("
+                    . ($delay === null ? 'giving up' : "next try {$delay} s after this one") . ')');
+            }
+        }
+        if (!$this->callbacksDue || $this->callbacks->free() === 0) {
             return;
         }
-        $payload = json_encode([
-            'job_id' => $job['id'],
-            'status' => $job['status'],
-            'result_path' => $job['status'] === 'completed' ? $job['result_path'] : null,
-            'completed_at' => $job['completed_at'],
-        ] + ($job['status'] === 'failed' ? ['error' => $job['error_message']] : []));
-
-        $ch = curl_init($url);
-        curl_setopt_array($ch, [
-            CURLOPT_POST => true,
-            CURLOPT_POSTFIELDS => $payload,
-            CURLOPT_HTTPHEADER => ['Content-Type: application/json'],
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_TIMEOUT => 10,
-            CURLOPT_USERAGENT => APPLICATION_USERAGENT,
-        ]);
-
-        $response = curl_exec($ch);
-        $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        curl_close($ch);
-
-        if ($httpCode >= 200 && $httpCode < 300) {
-            $this->logDaemon("[{$job['id']}] Callback sent to {$url}: HTTP {$httpCode}");
-        } else {
-            $this->logDaemon("[{$job['id']}] Callback failed to {$url}: HTTP {$httpCode}");
+        $this->callbacksDue = false;
+        foreach ($this->jobStore->listDueCallbacks() as $job) {
+            if ($this->callbacks->free() === 0) {
+                break;
+            }
+            // A retried job can end again while its earlier callback is still being sent
+            if (!$this->callbacks->isSending($job['id'])
+                && $this->jobStore->claimCallback($job, self::CALLBACK_RETRY_DELAYS[(int)$job['callback_tries']] ?? null)) {
+                $this->callbacks->start($job);
+            }
         }
     }
 
@@ -751,6 +759,7 @@ class PherbConsumer
         if ($now - $this->lastRecoveryTime >= $this->recoveryInterval) {
             $this->lastRecoveryTime = $now;
             $this->recoverJobs();
+            $this->callbacksDue = true;
         }
         if ($now - $this->lastCleanupTime >= 3600) {
             $this->lastCleanupTime = $now;
@@ -854,6 +863,7 @@ class PherbConsumer
                     $this->handleMessage($consumer, $message);
                 }
                 $this->housekeeping();
+                $this->sendCallbacks();
                 $delay = 1;
             } catch (\Throwable $e) {
                 $this->logDaemon(get_class($e) . ': ' . $e->getMessage() . " (reconnecting in {$delay}s)");
@@ -863,6 +873,7 @@ class PherbConsumer
             }
         }
 
+        $this->callbacks->stop();
         $this->disconnect();
         $this->cleanupDaemon();
         return 0;
@@ -881,6 +892,10 @@ class PherbConsumer
 }
 
 // --- Main ---
+
+if (($argv[1] ?? '') === CallbackSender::ARGUMENT) {
+    exit(CallbackSender::main());
+}
 
 /** @var IniConfig|null $SETTINGS */
 global $SETTINGS;
