@@ -10,6 +10,8 @@ Usage: pherb-diarize.py <audio_path> <output_path> [threads]
 Environment variables (optional):
     HF_TOKEN          — HuggingFace auth token (for gated models)
     PYANNOTE_MODEL    — model name (default: pyannote/speaker-diarization-3.1)
+    PYANNOTE_STEP     — distance between the windows pyannote looks at, as a part of their length
+                        (default: 0.25). 0.1 is pyannote's own, and takes 2.5 times longer.
 """
 
 import json
@@ -20,6 +22,22 @@ import sys
 def limit_threads(count):
     """Limit the math libraries. They read this once, when they are imported."""
     os.environ["OMP_NUM_THREADS"] = str(int(count))
+
+
+def set_step(pipeline, step):
+    """Change the distance between windows, which have a fixed length.
+
+    pyannote ignores a voice that it finds in too few windows. That number shrinks with the
+    number of windows, so that somebody who speaks briefly is still found.
+    """
+    segmentation = pipeline._segmentation
+    change = segmentation.step / (step * segmentation.duration)
+    segmentation.step = step * segmentation.duration
+    parameters = pipeline.parameters(instantiated=True)
+    size = parameters.get("clustering", {}).get("min_cluster_size")
+    if size:
+        parameters["clustering"]["min_cluster_size"] = max(1, round(size * change))
+        pipeline.instantiate(parameters)
 
 
 def main():
@@ -42,6 +60,8 @@ def main():
     from pyannote.audio import Pipeline
 
     pipeline = Pipeline.from_pretrained(model_name, token=hf_token)
+
+    set_step(pipeline, float(os.environ.get("PYANNOTE_STEP") or 0.25))
 
     result = pipeline(audio_path)
 
