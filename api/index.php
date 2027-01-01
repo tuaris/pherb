@@ -216,7 +216,7 @@ $api->get('/jobs/{id}', function($req, $res) use ($jobStore) {
 
     if (!empty($job['options'])) {
         $opts = is_array($job['options']) ? $job['options'] : json_decode($job['options'], true);
-        $response['format'] = $opts['format'] ?? 'json';
+        $response['format'] = ($opts['format'] ?? '') ?: 'json';
     }
 
     $res->json($response);
