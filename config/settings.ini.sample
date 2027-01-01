@@ -20,6 +20,15 @@ port = 4222
 audio_path = /data/audio
 output_path = /data/audio/outputs
 
+[cpu]
+; The stages whisper, pyannote and align run only while their threads together stay within
+; this number. Others wait. On a host that runs all stages, use about two thirds of its
+; cores, such as 16 of 24: stages become many times slower without enough free cores.
+threads = 8
+; Threads for one of these stages (0 = all of them, so only one stage runs at a time).
+; Half of threads lets two run at once: more jobs per hour, but each job takes longer.
+stage_threads = 0
+
 [recovery]
 ; Seconds between checks for jobs that were interrupted or whose stage was lost
 interval = 30

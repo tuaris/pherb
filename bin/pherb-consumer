@@ -18,6 +18,7 @@ require_once __DIR__ . '/../system/bootstrap.inc.php';
 use Enchilada\Config\IniConfig;
 use Basis\Nats\Message\Msg;
 use Pherb\CallbackSender;
+use Pherb\CpuBudget;
 use Pherb\JetStream;
 use Pherb\JobOptions;
 use Pherb\JobStore;
@@ -34,6 +35,7 @@ use Pherb\OutputFormatter;
  *
  * - A stage is recorded before its message is sent, so an interrupted dispatch is visible
  *   as a stage without a sequence and is sent again.
+ * - A heavy stage stays without a sequence until the CPU budget has room for it.
  * - Workers store the event about a stage before they acknowledge its message. A stage
  *   message that is settled while no event is left to handle has therefore been lost.
  *
@@ -64,6 +66,11 @@ class PherbConsumer
     private ?JetStream $stream = null;
     private JobStore $jobStore;
     private PipelineDispatcher $dispatcher;
+    private CpuBudget $budget;
+    /** Whether a heavy stage may have begun to wait, or the CPU budget may have room again */
+    private bool $budgetChanged = true;
+    /** @var string[] Jobs in a heavy stage that no worker has taken for a while */
+    private array $untakenJobs = [];
     private CallbackSender $callbacks;
     /** Whether a callback may be due */
     private bool $callbacksDue = false;
@@ -104,6 +111,11 @@ class PherbConsumer
 
         // Seconds between checks for interrupted and lost jobs
         $this->recoveryInterval = (int)(getenv('PHERB_RECOVERY_INTERVAL') ?: ($settings ? $settings->getInt('recovery', 'interval', 30) : 30));
+
+        // Threads for the heavy stages
+        $threads = (int)(getenv('PHERB_CPU_THREADS') ?: ($settings ? $settings->getInt('cpu', 'threads', CpuBudget::DEFAULT_THREADS) : CpuBudget::DEFAULT_THREADS));
+        $stageThreads = (int)(getenv('PHERB_STAGE_THREADS') ?: ($settings ? $settings->getInt('cpu', 'stage_threads', 0) : 0));
+        $this->budget = new CpuBudget($threads, $stageThreads ?: null);
 
         // Initialize service clients
         $this->dispatcher = new PipelineDispatcher($this->natsHost, $this->natsPort);
@@ -214,6 +226,21 @@ class PherbConsumer
     }
 
     /**
+     * Let a job that was interrupted or lost an output continue, see resumeStage().
+     */
+    private function resumeJob(array $job): void
+    {
+        $current = $this->currentStage($job);
+        $stage = $this->resumeStage($job);
+        $this->logDaemon("[{$job['id']}] Resuming the job at stage '{$stage}'");
+        if ($current !== null && $stage !== $current) {
+            $this->jobStore->beginAttempt($job['id']);
+            $job = $this->jobStore->get($job['id']);
+        }
+        $this->enterStage($job, $stage);
+    }
+
+    /**
      * The recorded stage of a job. Versions before 0.8 recorded 'align' as 'alignment'.
      */
     private function currentStage(array $job): ?string
@@ -234,17 +261,44 @@ class PherbConsumer
     /**
      * Record that a job enters a stage, then send it to a worker or finalize the job here.
      *
-     * If the message cannot be sent the stage stays recorded, and recoverJobs() sends it.
+     * A heavy stage is only recorded. sendHeavyStages() sends it when there is room.
      */
     private function enterStage(array $job, string $stage): void
     {
         $jobId = $job['id'];
         $this->jobStore->beginStage($jobId, $stage);
+        $this->budgetChanged = true;
         if ($stage === 'finalize') {
             $this->finalizeJob($job);
-            return;
+        } elseif (!in_array($stage, CpuBudget::STAGES, true)) {
+            $this->sendStage($job, $stage);
         }
+    }
 
+    /**
+     * Send the heavy stages that the CPU budget has room for, those of the oldest jobs first.
+     */
+    private function sendHeavyStages(): void
+    {
+        while ($this->budgetChanged) {
+            $this->budgetChanged = false;
+            foreach ($this->budget->admit($this->jobStore->listInStages(CpuBudget::STAGES), $this->untakenJobs) as $row) {
+                $job = $this->jobStore->get($row['id']);
+                if ($this->resumeStage($job) === $row['current_stage']) {
+                    $this->sendStage($job, $row['current_stage']);
+                } else {
+                    $this->resumeJob($job);
+                }
+            }
+        }
+    }
+
+    /**
+     * Send the recorded stage of a job to a worker. If that fails, recoverJobs() tries again.
+     */
+    private function sendStage(array $job, string $stage): void
+    {
+        $jobId = $job['id'];
         $this->logDaemon("[{$jobId}] Dispatching {$stage} stage");
         $this->stageStartTimes["{$jobId}:{$stage}"] = microtime(true);
         try {
@@ -263,6 +317,7 @@ class PherbConsumer
         $options = $job['options'] ?? [];
         $wav = $this->stageOutput($jobId, 'convert');
         $output = $this->stageOutput($jobId, $stage);
+        $threads = $this->budget->threadsFor($stage, $options);
 
         return match ($stage) {
             'convert' => $this->dispatcher->dispatchConvert($jobId, $attempt, $this->audioFile($job), $output),
@@ -273,11 +328,11 @@ class PherbConsumer
                 $output,
                 $options['model'] ?? JobOptions::DEFAULT_MODEL,
                 $options['models_dir'] ?? '/models/whisper',
-                (int)($options['threads'] ?? 8),
+                $threads,
                 JobOptions::whisperArguments($options),
             ),
-            'pyannote' => $this->dispatcher->dispatchPyannote($jobId, $attempt, $wav, $output),
-            'align' => $this->dispatcher->dispatchAlignment($jobId, $attempt, $wav, $output),
+            'pyannote' => $this->dispatcher->dispatchPyannote($jobId, $attempt, $wav, $output, $threads),
+            'align' => $this->dispatcher->dispatchAlignment($jobId, $attempt, $wav, $output, $threads),
             'deliver' => $this->dispatcher->dispatchDeliver($jobId, $attempt, $job['result_path'], $options['delivery']),
         };
     }
@@ -335,6 +390,7 @@ class PherbConsumer
         if ($this->jobStore->markFailed($jobId, $error, $stageSequence) === 0) {
             return;
         }
+        $this->budgetChanged = true;
         $stage = $this->currentStage($job) ?? '';
         $this->logDaemon("[{$jobId}] Job failed: {$error}");
         $this->incrementMetric('errors');
@@ -492,6 +548,8 @@ class PherbConsumer
      */
     private function recoverJobs(): void
     {
+        $this->budgetChanged = true;
+        $this->untakenJobs = [];
         $jobs = $this->jobStore->listUnfinished($this->recoveryInterval);
         if (!$jobs) {
             return;
@@ -502,11 +560,15 @@ class PherbConsumer
             if ($row['status'] === 'queued') {
                 $this->startJob($row['id']);
             } elseif ($row['stage_seq'] === null) {
+                if (in_array($row['current_stage'], CpuBudget::STAGES, true)) {
+                    continue; // waits for room, see sendHeavyStages()
+                }
                 $job = $this->jobStore->get($row['id']);
-                $this->logDaemon("[{$row['id']}] Resuming an interrupted job");
-                $this->enterStage($job, $this->resumeStage($job));
+                $this->resumeJob($job);
             } elseif (JetStream::isSettled($states, 'pherb.stage.' . $this->currentStage($row), (int)$row['stage_seq'])) {
                 $lost[] = $row;
+            } elseif (!JetStream::isTaken($states, 'pherb.stage.' . $this->currentStage($row), (int)$row['stage_seq'])) {
+                $this->untakenJobs[] = $row['id'];
             }
         }
         // A settled stage has its event in the stream, so check for events only after the stages
@@ -846,6 +908,7 @@ class PherbConsumer
         echo "NATS: {$this->natsHost}:{$this->natsPort}\n";
         echo "Audio: {$this->audioBasePath}\n";
         echo "Output: {$this->outputPath}\n";
+        echo "CPU: {$this->budget->threads} threads, {$this->budget->stageThreads} for one heavy stage\n";
         echo "PID: " . getmypid() . "\n\n";
 
         $delay = 1;
@@ -860,6 +923,7 @@ class PherbConsumer
                     $this->handleMessage($consumer, $message);
                 }
                 $this->housekeeping();
+                $this->sendHeavyStages();
                 $this->sendCallbacks();
                 $delay = 1;
             } catch (\Throwable $e) {

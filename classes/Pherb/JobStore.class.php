@@ -76,6 +76,14 @@ class JobStore
     }
 
     /**
+     * Count a new attempt, so the messages of stages that ran before are not taken for repeated ones.
+     */
+    public function beginAttempt(string $id): void
+    {
+        $this->db->prepare("UPDATE jobs SET attempt = attempt + 1 WHERE id = :id AND status = 'processing'")->execute(['id' => $id]);
+    }
+
+    /**
      * Record that a job enters a stage whose message is not sent yet.
      */
     public function beginStage(string $id, string $stage): void
@@ -93,9 +101,28 @@ class JobStore
     public function recordStageMessage(string $id, string $stage, int $sequence): void
     {
         $stmt = $this->db->prepare(
-            "UPDATE jobs SET stage_seq = :seq WHERE id = :id AND current_stage = :stage AND status = 'processing'"
+            "UPDATE jobs SET stage_seq = :seq, stage_at = NOW()
+             WHERE id = :id AND current_stage = :stage AND status = 'processing'"
         );
         $stmt->execute(['id' => $id, 'stage' => $stage, 'seq' => $sequence]);
+    }
+
+    /**
+     * The processing jobs in one of these stages, the oldest job first. Without a stage_seq the
+     * stage was not sent yet.
+     */
+    public function listInStages(array $stages): array
+    {
+        $stmt = $this->db->prepare(
+            "SELECT id, current_stage, stage_seq, options FROM jobs
+             WHERE status = 'processing' AND current_stage IN (" . implode(', ', array_fill(0, count($stages), '?')) . ')
+             ORDER BY created_at, id'
+        );
+        $stmt->execute($stages);
+        return array_map(
+            fn ($row) => ['options' => json_decode($row['options'] ?? '', true) ?? []] + $row,
+            $stmt->fetchAll(\PDO::FETCH_ASSOC)
+        );
     }
 
     /**

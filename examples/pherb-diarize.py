@@ -5,7 +5,7 @@ pherb-diarize.py — Speaker diarization wrapper for pherb-worker
 Uses pyannote.audio 3.x Pipeline API to perform speaker diarization.
 Writes JSON output in the format expected by the Pherb consumer.
 
-Usage: pherb-diarize.py <audio_path> <output_path>
+Usage: pherb-diarize.py <audio_path> <output_path> [threads]
 
 Environment variables (optional):
     HF_TOKEN          — HuggingFace auth token (for gated models)
@@ -17,13 +17,20 @@ import os
 import sys
 
 
+def limit_threads(count):
+    """Limit the math libraries. They read this once, when they are imported."""
+    os.environ["OMP_NUM_THREADS"] = str(int(count))
+
+
 def main():
     if len(sys.argv) < 3:
-        print("Usage: pherb-diarize.py <audio_path> <output_path>", file=sys.stderr)
+        print("Usage: pherb-diarize.py <audio_path> <output_path> [threads]", file=sys.stderr)
         sys.exit(1)
 
     audio_path = sys.argv[1]
     output_path = sys.argv[2]
+    if len(sys.argv) > 3:
+        limit_threads(sys.argv[3])
 
     if not os.path.exists(audio_path):
         print(f"Audio file not found: {audio_path}", file=sys.stderr)

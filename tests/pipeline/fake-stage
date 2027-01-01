@@ -5,7 +5,8 @@
 # The deliver stage copies the artifact. For the others, the input "audio" is a text file: a line
 # "<stage>=<behavior> [value]" selects what the stage does, and "log=<file>" names a file that gets
 # the stage's name on every run, so tests can count runs. A line "<stage>-output=<json>"
-# replaces the output of the stage.
+# replaces the output of the stage. The file "timeline" beside the log gets a line
+# "start|end <stage> <log> <threads>" from every run that is not stopped.
 stage=$1; shift
 if [ "$stage" = deliver ]; then
 	cp "$1" "$1.delivered"
@@ -13,10 +14,13 @@ if [ "$stage" = deliver ]; then
 fi
 case $stage in
 convert) in=$4; for out in "$@"; do :; done ;;
-whisper) in=$4; out=$9.json ;;
-*) in=$1; out=$2 ;;
+whisper) in=$4; out=$9.json; threads=$6 ;;
+*) in=$1; out=$2; threads=$3 ;;
 esac
 log=$(sed -n 's/^log=//p' "$in")
+timeline="${log%/*}/timeline"
+trap 'echo "end $stage $log $threads" >> "$timeline"' EXIT
+echo "start $stage $log $threads" >> "$timeline"
 echo "$stage" >> "$log"
 [ "$stage" != whisper ] || printf '%s\n' "$@" > "$log.whisper"
 custom=$(sed -n "s/^$stage-output=//p" "$in")

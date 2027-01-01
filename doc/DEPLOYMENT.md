@@ -116,6 +116,25 @@ A stage whose worker is down keeps waiting. A command that never ends is stopped
 worker's `time_limit`. After losing NATS or the database, the consumer reconnects with a delay
 of 1 to 30 seconds and the workers reconnect without a limit.
 
+## CPU budget
+
+The stages `whisper`, `pyannote` and `align` use many threads for a long time, and slow each other
+down many times over when they compete for cores. The consumer therefore sends such a stage only
+while the threads of all running ones stay within `[cpu] threads` of `settings.ini`. With the default
+`stage_threads = 0`, each gets the whole budget and one runs at a time. This is the fastest for a single
+job. Keep `threads` a few below the number of cores, because other programs need some too.
+
+- Jobs are served in the order they were created: an older job finishes its stages before a newer
+  one starts its own. `convert` and `deliver` are not limited.
+- A job whose stage waits for room has `status` `processing`, its `current_stage`, and no `stage_seq`.
+- The option `threads` of a job changes the number for Whisper, up to the whole budget.
+- A stage that no worker takes within `[recovery] interval` seconds stops counting, so a worker that
+  is down does not hold up other jobs. When it returns, its stage can exceed the budget once.
+- Stages get their number as an argument: `-t` for `whisper-cli`, the third argument for
+  `pherb-diarize.py` and `pherb-align.py`. Older copies of these scripts ignore it and use every core.
+- With workers on several hosts, set `threads` to the sum of the hosts and `stage_threads` to the
+  share of one.
+
 ## Callbacks
 
 When a job with a `callback_url` ends, `callback_at` in the jobs table says when its callback is due.

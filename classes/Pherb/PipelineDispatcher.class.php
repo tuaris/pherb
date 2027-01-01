@@ -67,9 +67,9 @@ class PipelineDispatcher
         int $attempt,
         string $audioPath,
         string $outputPath,
-        string $model = JobOptions::DEFAULT_MODEL,
-        string $modelsDir = '/models/whisper',
-        int $threads = 8,
+        string $model,
+        string $modelsDir,
+        int $threads,
         array $arguments = [],
     ): int {
         $modelPath = rtrim($modelsDir, '/') . "/ggml-{$model}.bin";
@@ -96,12 +96,13 @@ class PipelineDispatcher
      * @param int    $attempt    Attempt number of the job
      * @param string $audioPath  Input WAV file path
      * @param string $outputPath Desired output JSON path
+     * @param int    $threads    Number of threads to use
      */
-    public function dispatchPyannote(string $jobId, int $attempt, string $audioPath, string $outputPath): int
+    public function dispatchPyannote(string $jobId, int $attempt, string $audioPath, string $outputPath, int $threads): int
     {
         return $this->publish('pyannote', $jobId, $attempt, [
             'output_path' => $outputPath,
-            'args' => [$audioPath, $outputPath],
+            'args' => [$audioPath, $outputPath, (string)$threads],
         ]);
     }
 
@@ -112,12 +113,13 @@ class PipelineDispatcher
      * @param int    $attempt    Attempt number of the job
      * @param string $audioPath  Input WAV file path
      * @param string $outputPath Desired output JSON path
+     * @param int    $threads    Number of threads to use
      */
-    public function dispatchAlignment(string $jobId, int $attempt, string $audioPath, string $outputPath): int
+    public function dispatchAlignment(string $jobId, int $attempt, string $audioPath, string $outputPath, int $threads): int
     {
         return $this->publish('align', $jobId, $attempt, [
             'output_path' => $outputPath,
-            'args' => [$audioPath, $outputPath],
+            'args' => [$audioPath, $outputPath, (string)$threads],
         ]);
     }
 

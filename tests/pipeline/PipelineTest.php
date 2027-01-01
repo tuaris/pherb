@@ -304,6 +304,7 @@ final class PipelineTest extends TestCase
     public function testWorkersOfOneStageShareItsJobs(): void
     {
         self::$stack->startWorker('whisper', '-second');
+        self::$stack->restartConsumer(['PHERB_CPU_THREADS' => '16', 'PHERB_STAGE_THREADS' => '8']);
         $ids = array_map(fn () => self::$stack->submit('whisper=slow 4'), range(1, 2));
         foreach ($ids as $id) {
             self::$stack->waitForRun($id, 'whisper');
@@ -313,6 +314,101 @@ final class PipelineTest extends TestCase
             $this->assertSame('completed', self::$stack->settle($id, 10)['status']);
             $this->assertSame(1, self::$stack->runs($id, 'whisper'));
         }
+    }
+
+    /** The recovery interval is long, so only the end of a stage can start the next one. */
+    public function testHeavyStagesRunOneAtATime(): void
+    {
+        self::$stack->restartConsumer(['PHERB_RECOVERY_INTERVAL' => '60']);
+        $ids = [];
+        foreach (['whisper=slow 1', "whisper=slow 1\npyannote=slow 1\nalign=slow 1", 'whisper=fail-quotes', 'pyannote=slow 1'] as $n => $behavior) {
+            $ids[] = $id = self::$stack->submit($behavior, ['diarize' => true, 'align' => true]);
+            self::$stack->db->exec("UPDATE jobs SET created_at = NOW() - INTERVAL " . (10 - $n) . " MINUTE WHERE id = '{$id}'");
+        }
+        $this->assertSame(['completed', 'completed', 'failed', 'completed'], array_map(fn ($id) => self::$stack->settle($id, 20)['status'], $ids));
+        $this->assertSame(['stages' => 1, 'threads' => 8], self::$stack->peakLoad());
+        $this->assertCount(20, self::$stack->heavyStages(), 'each stage ran once');
+    }
+
+    /** A later job must not delay one that is already under way. */
+    public function testOldestJobGetsTheCpuFirst(): void
+    {
+        $first = self::$stack->submit('whisper=slow 3', ['diarize' => true]);
+        self::$stack->waitForRun($first, 'whisper');
+        $second = self::$stack->submit('');
+        self::$stack->db->exec("UPDATE jobs SET created_at = NOW() - INTERVAL 1 MINUTE WHERE id = '{$first}'");
+        Stack::until(fn () => self::$stack->job($second)['current_stage'] === 'whisper', 5, 'the second job to wait');
+        $this->assertNull(self::$stack->job($second)['stage_seq'], 'no message is sent while the stage waits');
+        $this->assertSame('completed', self::$stack->settle($second, 15)['status']);
+        $starts = array_filter(self::$stack->heavyStages(), fn ($entry) => $entry[0] === 'start');
+        $this->assertSame([['whisper', $first], ['pyannote', $first], ['whisper', $second]],
+            array_values(array_map(fn ($entry) => [$entry[1], $entry[2]], $starts)));
+    }
+
+    public function testStagesGetTheirThreadsFromTheBudget(): void
+    {
+        $threads = function (array $options = []) {
+            $id = self::$stack->submit('', $options + ['diarize' => true, 'align' => true]);
+            $this->assertSame('completed', self::$stack->settle($id, 15)['status']);
+            $mine = array_filter(self::$stack->heavyStages(), fn ($entry) => $entry[0] === 'start' && $entry[2] === $id);
+            return array_column($mine, 3, 1);
+        };
+        $this->assertSame(['whisper' => 8, 'pyannote' => 8, 'align' => 8], $threads(), 'without settings');
+        self::$stack->restartConsumer(['PHERB_CPU_THREADS' => '12']);
+        $this->assertSame(['whisper' => 12, 'pyannote' => 12, 'align' => 12], $threads());
+        $this->assertSame(['whisper' => 4, 'pyannote' => 12, 'align' => 12], $threads(['threads' => 4]), 'a job can ask for fewer');
+        $this->assertSame(12, $threads(['threads' => 99])['whisper'], 'but not for more than there are');
+        $this->assertSame(1, $threads(['threads' => -3])['whisper']);
+        self::$stack->restartConsumer(['PHERB_CPU_THREADS' => '12', 'PHERB_STAGE_THREADS' => '6']);
+        $this->assertSame(['whisper' => 6, 'pyannote' => 6, 'align' => 6], $threads());
+    }
+
+    public function testStagesShareTheBudget(): void
+    {
+        self::$stack->restartConsumer(['PHERB_CPU_THREADS' => '16', 'PHERB_STAGE_THREADS' => '8']);
+        $ids = array_map(fn ($behavior) => self::$stack->submit($behavior, ['diarize' => true, 'align' => true]),
+            ['pyannote=slow 3', "whisper=slow 2\nalign=slow 2", 'whisper=slow 1']);
+        foreach ($ids as $id) {
+            $this->assertSame('completed', self::$stack->settle($id, 20)['status']);
+        }
+        $this->assertSame(['stages' => 2, 'threads' => 16], self::$stack->peakLoad());
+    }
+
+    public function testWaitingStageSurvivesAConsumerCrash(): void
+    {
+        $running = self::$stack->submit('whisper=slow 5');
+        self::$stack->waitForRun($running, 'whisper');
+        $waiting = self::$stack->submit('');
+        Stack::until(fn () => self::$stack->job($waiting)['current_stage'] === 'whisper', 5, 'the second job to wait');
+        self::$stack->stop('consumer', SIGKILL);
+        self::$stack->startConsumer();
+        foreach ([$running, $waiting] as $id) {
+            $this->assertSame('completed', self::$stack->settle($id, 40)['status']);
+            $this->assertSame(1, self::$stack->runs($id, 'whisper'));
+        }
+        $this->assertSame(['stages' => 1, 'threads' => 8], self::$stack->peakLoad());
+    }
+
+    public function testWaitingStageWhoseInputIsGoneRepeatsTheEarlierStage(): void
+    {
+        $running = self::$stack->submit('whisper=slow 3');
+        self::$stack->waitForRun($running, 'whisper');
+        $waiting = self::$stack->submit('');
+        Stack::until(fn () => self::$stack->job($waiting)['current_stage'] === 'whisper', 5, 'the second job to wait');
+        unlink(self::$stack->dir . "/audio/outputs/{$waiting}.convert.wav");
+        $this->assertSame('completed', self::$stack->settle($waiting, 15)['status']);
+        $this->assertSame(2, self::$stack->runs($waiting, 'convert'));
+    }
+
+    public function testStageWithoutAWorkerHoldsUpNoOtherJob(): void
+    {
+        self::$stack->stop('worker-align');
+        $stuck = self::$stack->submit('', ['align' => true]);
+        Stack::until(fn () => self::$stack->job($stuck)['current_stage'] === 'align' && self::$stack->job($stuck)['stage_seq'] !== null, 8, 'the align message');
+        $this->assertSame('completed', self::$stack->settle(self::$stack->submit('', ['diarize' => true]), 12)['status']);
+        $this->assertSame('processing', self::$stack->job($stuck)['status']);
+        self::$stack->startWorker('align');
+        $this->assertSame('completed', self::$stack->settle($stuck, 10)['status']);
     }
 
     public function testStoppedWorkerHandsItsStageBack(): void

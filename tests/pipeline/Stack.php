@@ -94,8 +94,7 @@ final class Stack
     /** Start the consumer anew with telemetry sent to an address. */
     public function sendTelemetryTo(string $url): void
     {
-        $this->stop('consumer');
-        $this->startConsumer(['OTLP_ENDPOINT' => $url, 'OTLP_ENVIRONMENT' => 'testing']);
+        $this->restartConsumer(['OTLP_ENDPOINT' => $url, 'OTLP_ENVIRONMENT' => 'testing']);
     }
 
     /** The telemetry records received about a job, each with its attributes as 'job.id' => value and so on. */
@@ -313,6 +312,42 @@ final class Stack
     public function runs(string $id, string $stage): int
     {
         return count(array_keys(explode("\n", (string)@file_get_contents("{$this->dir}/{$id}.runs")), $stage, true));
+    }
+
+    /** Start the consumer anew with other settings, given as environment variables. */
+    public function restartConsumer(array $env): void
+    {
+        $this->stop('consumer');
+        $this->startConsumer($env);
+    }
+
+    /**
+     * What the heavy stages did, in order.
+     *
+     * @return list<array{string, string, string, int}> 'start' or 'end', stage, job, threads
+     */
+    public function heavyStages(): array
+    {
+        $entries = [];
+        foreach (@file("{$this->dir}/timeline", FILE_IGNORE_NEW_LINES) ?: [] as $line) {
+            [$event, $stage, $log, $threads] = explode(' ', $line) + [3 => ''];
+            if (in_array($stage, ['whisper', 'pyannote', 'align'], true)) {
+                $entries[] = [$event, $stage, basename($log, '.runs'), (int)$threads];
+            }
+        }
+        return $entries;
+    }
+
+    /** The most heavy stages, and the most of their threads, that ran at the same time. */
+    public function peakLoad(): array
+    {
+        $running = $used = 0;
+        $stages = $threads = [0];
+        foreach ($this->heavyStages() as [$event, , , $count]) {
+            $stages[] = $running += $event === 'start' ? 1 : -1;
+            $threads[] = $used += $event === 'start' ? $count : -$count;
+        }
+        return ['stages' => max($stages), 'threads' => max($threads)];
     }
 
     /** The arguments the whisper stage of a job got after the ones every job has. */

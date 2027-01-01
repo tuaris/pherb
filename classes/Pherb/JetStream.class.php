@@ -233,6 +233,21 @@ class JetStream
         return isset($states[$subject]);
     }
 
+    /**
+     * Whether a worker has taken a message. It may have handed it back since.
+     *
+     * @param array $states Result of consumerStates(), read after the message was stored
+     */
+    public static function isTaken(array $states, string $subject, int $sequence): bool
+    {
+        foreach ($states[$subject] ?? [] as $info) {
+            if ($info->delivered->stream_seq >= $sequence) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private function consumerInfo(string $consumer): ?object
     {
         try {
