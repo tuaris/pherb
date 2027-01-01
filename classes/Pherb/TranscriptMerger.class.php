@@ -4,7 +4,7 @@ namespace Pherb;
 /**
  * TranscriptMerger — Merges whisper transcript words with speaker diarization segments.
  *
- * Attributes each word to a speaker based on temporal overlap.
+ * Attributes each word to a speaker by time. With at least one speaker segment, every word gets a speaker.
  */
 class TranscriptMerger
 {
@@ -70,11 +70,16 @@ class TranscriptMerger
 
     /**
      * Find which speaker owns a given time range.
-     * Uses midpoint overlap: the speaker whose segment contains the word's midpoint wins.
+     *
+     * The first segment that contains the middle of the word wins. A word whose middle is between
+     * segments, often because Whisper counts a pause as part of it, goes to the segment that it
+     * overlaps most, or else to the nearest one.
      */
     private function findSpeaker(float $wordStart, float $wordEnd, array $speakerSegments): string
     {
         $midpoint = ($wordStart + $wordEnd) / 2.0;
+        $speaker = 'UNKNOWN';
+        $best = -INF;
 
         foreach ($speakerSegments as $seg) {
             $segStart = (float)($seg['start'] ?? 0);
@@ -83,9 +88,16 @@ class TranscriptMerger
             if ($midpoint >= $segStart && $midpoint <= $segEnd) {
                 return $seg['speaker'] ?? 'UNKNOWN';
             }
+
+            // Shared time, or the negative distance to a segment that the word does not touch
+            $overlap = min($wordEnd, $segEnd) - max($wordStart, $segStart);
+            if ($overlap > $best) {
+                $best = $overlap;
+                $speaker = $seg['speaker'] ?? 'UNKNOWN';
+            }
         }
 
-        return 'UNKNOWN';
+        return $speaker;
     }
 
     /**

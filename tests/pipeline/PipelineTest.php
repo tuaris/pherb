@@ -93,6 +93,16 @@ final class PipelineTest extends TestCase
         $this->assertSame([['A', 'Is it up?'], ['B', 'FreeBSD is.']], $this->turns($segments));
     }
 
+    /** Only the middle of "three" and "five" is inside a speaker segment. */
+    public function testWordsBetweenSpeakerSegmentsGetASpeaker(): void
+    {
+        $segments = $this->transcribe(
+            [[' One', ' two', ' three', ' four', ' five', ' six', '.', ' Seven', ' eight', ' nine', ' ten', '.']],
+            [[1.7, 3.1, 'A'], [3.6, 4.9, 'B'], [7.7, 8.2, 'A'], [10.9, 12, 'B']]
+        );
+        $this->assertSame([['A', 'One two three'], ['B', 'four five six.'], ['A', 'Seven eight nine'], ['B', 'ten.']], $this->turns($segments));
+    }
+
     public function testLanguagesWithoutSpacesAreDividedBetweenSpeakers(): void
     {
         $segments = $this->transcribe([['[_BEG_]', '你好', '吗', '？', '我', '很好', '。'], ['谢谢', '。']], [[0, 3.8, 'A'], [3.9, 9, 'B']]);
