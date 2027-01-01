@@ -395,7 +395,7 @@ class PherbConsumer
         $opts = $job['options'] ?? [];
         $audioPath = $job['audio_path'];
         $diarize = (bool)($opts['diarize'] ?? true);
-        $format = $opts['format'] ?? 'json';
+        $format = ($opts['format'] ?? '') ?: 'json';
         $model = $opts['model'] ?? JobOptions::DEFAULT_MODEL;
 
         // Read whisper output (always present)
@@ -811,7 +811,7 @@ class PherbConsumer
     {
         $files = array_map(fn ($stage) => $this->stageOutput($jobId, $stage), array_keys(self::STAGE_OUTPUTS));
         $files[] = "{$this->outputPath}/.tmp_whisper_{$jobId}.json";
-        foreach (['json', 'srt', 'vtt'] as $format) {
+        foreach (JobOptions::FORMATS as $format) {
             $files[] = "{$this->outputPath}/.tmp_{$jobId}.{$format}";
         }
         return $files;

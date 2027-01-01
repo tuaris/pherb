@@ -105,6 +105,13 @@ final class Stack
         return json_decode($answer, true) ?? throw new RuntimeException("API: {$answer}");
     }
 
+    /** The API's answer to a GET request. */
+    public function get(string $path): array
+    {
+        $answer = file_get_contents("http://127.0.0.1:{$this->apiPort}/api/v1{$path}", false, stream_context_create(['http' => ['ignore_errors' => true]]));
+        return json_decode($answer, true) ?? throw new RuntimeException("API: {$answer}");
+    }
+
     /** The answer of the health check, with the HTTP status and the seconds it took. */
     public function health(): array
     {

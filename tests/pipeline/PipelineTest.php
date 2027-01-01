@@ -473,6 +473,7 @@ final class PipelineTest extends TestCase
             'Invalid task' => [['task' => 'summarize'], ['task' => true]],
             'Invalid prompt' => [['prompt' => str_repeat('x', 1001)], ['prompt' => "a\0b"], ['prompt' => ['a']]],
             'Invalid model' => [['model' => ['medium']]],
+            'Invalid format' => [['format' => 'txt'], ['format' => 'SRT'], ['format' => ['srt']], ['format' => true]],
         ];
         foreach ($refused as $reason => $cases) {
             foreach ($cases as $options) {
@@ -483,6 +484,21 @@ final class PipelineTest extends TestCase
         $this->assertStringContainsString('Invalid options', self::$stack->post('/jobs', ['audio' => 'refused.txt', 'options' => 'fast'])['error'] ?? '');
         $count = self::$stack->db->query("SELECT COUNT(*) FROM jobs WHERE audio_path = 'refused.txt'")->fetchColumn();
         $this->assertSame(0, (int)$count);
+    }
+
+    public function testResultHasTheRequestedFormat(): void
+    {
+        self::$stack->startApi();
+        self::$stack->writeAudio('format', '');
+        $submit = fn (array $body) => self::$stack->post('/jobs', ['audio' => 'format.txt', 'diarize' => false] + $body);
+        foreach (['json' => 'json', 'srt' => 'srt', 'vtt' => 'vtt', '' => 'json'] as $format => $expected) {
+            $id = $submit(['format' => $format])['job_id'];
+            $job = self::$stack->settle($id, 8);
+            $this->assertSame('completed', $job['status']);
+            $this->assertStringEndsWith("/{$id}.{$expected}", $job['result_path']);
+            $this->assertSame($expected, self::$stack->get("/jobs/{$id}")['format']);
+        }
+        $this->assertStringContainsString("'vtt'", $submit(['format' => 'txt'])['error'] ?? '', 'also outside of options');
     }
 
     public function testCleanupRemovesTheFilesOfExpiredJobs(): void
