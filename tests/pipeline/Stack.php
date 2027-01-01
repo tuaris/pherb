@@ -121,14 +121,50 @@ final class Stack
         return $data + ['http' => (int)explode(' ', http_get_last_response_headers()[0])[1], 'seconds' => microtime(true) - $started];
     }
 
-    /** Start a web server that keeps every request body. Returns its address. */
-    public function startReceiver(): string
+    /** Start a web server that keeps every request body and answers with $status. Returns its address. */
+    public function startReceiver(int $status = 200): string
     {
+        $this->receiverAnswers($status);
         file_put_contents("{$this->dir}/receiver.php",
-            "<?php file_put_contents('{$this->dir}/callbacks', file_get_contents('php://input') . \"\\n\", FILE_APPEND);");
+            "<?php file_put_contents('{$this->dir}/callbacks', file_get_contents('php://input') . \"\\n\", FILE_APPEND); "
+            . "http_response_code((int)file_get_contents('{$this->dir}/receiver-status'));");
         $this->spawn('receiver', ['php', '-S', "127.0.0.1:{$this->receiverPort}", "{$this->dir}/receiver.php"]);
         self::until(fn () => @fsockopen('127.0.0.1', $this->receiverPort), 10, 'the receiver');
         return "http://127.0.0.1:{$this->receiverPort}/";
+    }
+
+    public function receiverAnswers(int $status): void
+    {
+        file_put_contents("{$this->dir}/receiver-status", (string)$status);
+    }
+
+    /** Listen on an address that accepts connections and never answers, until the object is gone. */
+    public function silentAddress(mixed &$socket): string
+    {
+        $socket = stream_socket_server('tcp://127.0.0.1:0', $code, $error, context: stream_context_create(['socket' => ['backlog' => 50]]));
+        return 'http://' . stream_socket_get_name($socket, false) . '/';
+    }
+
+    /** Create a job with a callback address. Returns its id. */
+    public function submitWithCallback(string $url, string $behavior = ''): string
+    {
+        $id = $this->submit($behavior, [], false);
+        $this->db->prepare('UPDATE jobs SET callback_url = ? WHERE id = ?')->execute([$url, $id]);
+        $this->nats('pub', 'pherb.jobs.transcribe', json_encode(['job_id' => $id]));
+        return $id;
+    }
+
+    /** Make the next try of a callback due now. */
+    public function hastenCallback(string $id): void
+    {
+        $this->db->prepare('UPDATE jobs SET callback_at = NOW() WHERE id = ? AND callback_at IS NOT NULL')->execute([$id]);
+    }
+
+    /** The processes of this stack's consumer that are sending a callback. */
+    public function sendingPids(): array
+    {
+        $pid = proc_get_status($this->processes['consumer'])['pid'];
+        return array_filter(explode("\n", (string)shell_exec("pgrep -P {$pid}")));
     }
 
     /** The callbacks received about a job. */
