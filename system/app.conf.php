@@ -6,7 +6,7 @@
 
 define('APPLICATION_NAME', 'Pherb');
 define('APPLICATION_SLUG', 'pherb');
-define('APPLICATION_VERSION', '0.8.5');
+define('APPLICATION_VERSION', '0.8.6');
 define('APPLICATION_WEBSITE', 'https://github.com/tuaris/pherb');
 
 define('APPLICATION_ROOT', dirname(__DIR__) . DIRECTORY_SEPARATOR);
