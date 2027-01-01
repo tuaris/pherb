@@ -29,8 +29,8 @@ final class JobOptions
         $prompt = $options['prompt'] ?? '';
         $format = $options['format'] ?? '';
 
-        if (!is_string($model)) {
-            return 'Invalid model: give its name';
+        if (!is_string($model) || !preg_match('/^[A-Za-z0-9][A-Za-z0-9._-]*$/D', $model)) {
+            return 'Invalid model: give its name, such as ' . self::DEFAULT_MODEL;
         }
         if (!is_string($language) || !preg_match('/^([a-z]{2,3}|auto)?$/D', $language)) {
             return "Invalid language: use a code such as 'en', or 'auto'";

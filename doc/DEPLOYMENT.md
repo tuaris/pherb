@@ -55,8 +55,9 @@ consumer (orchestrator) owns all paths and pipeline logic.
 | pyannote | pherb-worker + pyannote (Python) | /data/audio (rw) |
 | wav2vec2 | pherb-worker + wav2vec2 (Python) | /data/audio (rw) |
 
-Workers can also run on remote hosts (GPU machines) connected via NATS +
-NFS-mounted shared storage.
+Workers on other hosts need the audio folder under the same path, for example over NFS, and a
+NATS server that they can reach. Pherb uses neither a password nor TLS for NATS, so let it listen
+only on loopback or on a network that nobody else can reach.
 
 ## NATS Subjects
 
@@ -108,13 +109,29 @@ The jobs table is the record of every job: `current_stage` names the stage it is
 
 - starts queued jobs whose job message did not arrive,
 - sends the stage message again if a dispatch was interrupted,
-- fails a job whose stage message is no longer waiting or being handled although no event about
-  it is left ("the stage ended without reporting a result"). `POST /jobs/{id}/retry` resumes it
-  at that stage.
+- treats a stage as failed if its message is no longer waiting or being handled although no event
+  about it is left ("the stage ended without reporting a result").
+
+A failed stage is tried again after 30 seconds and after 2 more minutes (`[recovery] stage_retries`
+and `retry_delay`). Until then the job has `status` `processing`, and `retry_at` tells when the next
+try is due. Other jobs do not wait for it. After the last try the job fails, and
+`POST /jobs/{id}/retry` resumes it at that stage. A stage that was stopped at its time limit is not
+tried again.
 
 A stage whose worker is down keeps waiting. A command that never ends is stopped at the
 worker's `time_limit`. After losing NATS or the database, the consumer reconnects with a delay
 of 1 to 30 seconds and the workers reconnect without a limit.
+
+## What a job may use
+
+The API refuses a job, or the retry of one, that goes beyond these limits of `settings.ini`:
+
+| Field of the job | Limit |
+|---|---|
+| `audio` | A file in `[storage] audio_path`, also after following links |
+| `options.models_dir` | `[storage] models_path` or a folder in it |
+| `options.delivery.path` | A file in one of `[delivery] folders`, none at first |
+| `callback_url` | `http` or `https` to one of `[callbacks] hosts`, none at first |
 
 ## CPU budget
 

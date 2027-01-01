@@ -7,6 +7,7 @@
 # the stage's name on every run, so tests can count runs. A line "<stage>-output=<json>"
 # replaces the output of the stage. The file "timeline" beside the log gets a line
 # "start|end <stage> <log> <threads>" from every run that is not stopped.
+export LC_ALL=C  # outputs can contain bytes that are not UTF-8
 stage=$1; shift
 if [ "$stage" = deliver ]; then
 	cp "$1" "$1.delivered"
@@ -34,6 +35,7 @@ no-output) exit 0 ;;
 slow) sleep "$2" ;;
 slow-once) [ "$(grep -cx "$stage" "$log")" -gt 1 ] || sleep "$2" ;;
 fail-once) [ "$(grep -cx "$stage" "$log")" -gt 1 ] || exit 1 ;;
+fail) echo "no luck" >&2; exit 1 ;;
 esac
 case $stage in
 convert) cat "$in" > "$out" ;;

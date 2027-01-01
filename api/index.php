@@ -13,6 +13,7 @@
 require_once __DIR__ . '/../system/bootstrap.inc.php';
 
 use Enchilada\Config\IniConfig;
+use Pherb\JobLimits;
 use Pherb\JobOptions;
 use Pherb\JobStore;
 
@@ -30,6 +31,8 @@ $natsPort = getenv('NATS_PORT') ?: ($SETTINGS ? $SETTINGS->getInt('nats', 'port'
 
 // Audio storage base path
 $audioBasePath = getenv('PHERB_AUDIO_PATH') ?: ($SETTINGS ? $SETTINGS->getString('storage', 'audio_path', '/data/audio') : '/data/audio');
+
+$limits = JobLimits::fromSettings($audioBasePath, $SETTINGS);
 
 // --- API Router ---
 
@@ -135,7 +138,7 @@ function pherb_publish_job(string $host, int $port, array $job): bool
 }
 
 // Submit a new transcription job
-$api->post('/jobs', function($req, $res) use ($jobStore, $natsHost, $natsPort, $audioBasePath) {
+$api->post('/jobs', function($req, $res) use ($jobStore, $natsHost, $natsPort, $audioBasePath, $limits) {
     $body = $req->getJsonBody() ?? [];
 
     if (empty($body['audio'])) {
@@ -144,13 +147,6 @@ $api->post('/jobs', function($req, $res) use ($jobStore, $natsHost, $natsPort, $
     }
 
     $audioFile = $body['audio'];
-    $audioFullPath = $audioBasePath . '/' . ltrim($audioFile, '/');
-
-    if (!file_exists($audioFullPath)) {
-        $res->error("Audio file not found: {$audioFile}", 404);
-        return;
-    }
-
     $options = $body['options'] ?? [];
     if (!is_array($options)) {
         $res->error('Invalid options: give an object', 400);
@@ -164,13 +160,16 @@ $api->post('/jobs', function($req, $res) use ($jobStore, $natsHost, $natsPort, $
         }
     }
 
-    $problem = JobOptions::problem($options);
+    $callbackUrl = $body['callback_url'] ?? null;
+    $problem = JobOptions::problem($options) ?? $limits->problem($audioFile, $options, $callbackUrl);
     if ($problem !== null) {
         $res->error($problem, 400);
         return;
     }
-
-    $callbackUrl = $body['callback_url'] ?? null;
+    if (!file_exists($audioBasePath . '/' . ltrim($audioFile, '/'))) {
+        $res->error("Audio file not found: {$audioFile}", 404);
+        return;
+    }
 
     // Create job record
     $jobId = JobStore::generateId();
@@ -204,6 +203,7 @@ $api->get('/jobs/{id}', function($req, $res) use ($jobStore) {
         'created_at' => $job['created_at'],
         'started_at' => $job['started_at'],
         'completed_at' => $job['completed_at'],
+        'retry_at' => $job['retry_at'] ?? null,
     ];
 
     if ($job['status'] === 'completed' && !empty($job['result_path'])) {
@@ -223,7 +223,7 @@ $api->get('/jobs/{id}', function($req, $res) use ($jobStore) {
 });
 
 // Retry a failed job (resumes from last completed stage)
-$api->post('/jobs/{id}/retry', function($req, $res) use ($jobStore, $natsHost, $natsPort) {
+$api->post('/jobs/{id}/retry', function($req, $res) use ($jobStore, $natsHost, $natsPort, $limits) {
     $id = $req->getRouteParam('id');
     $job = $jobStore->get($id);
 
@@ -234,6 +234,13 @@ $api->post('/jobs/{id}/retry', function($req, $res) use ($jobStore, $natsHost, $
 
     if ($job['status'] !== 'failed') {
         $res->error('Only failed jobs can be retried', 409);
+        return;
+    }
+
+    $options = $job['options'] ?? [];
+    $problem = JobOptions::problem($options) ?? $limits->problem($job['audio_path'], $options, $job['callback_url']);
+    if ($problem !== null) {
+        $res->error($problem, 400);
         return;
     }
 

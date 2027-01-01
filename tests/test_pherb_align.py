@@ -37,6 +37,14 @@ def targets_for(*texts):
     return spell(pa.build_targets(pa.read_tokens(whisper(texts)), LABELS)[0])
 
 
+class SpeakerMarks(unittest.TestCase):
+    def test_arrows_are_not_spoken(self):
+        self.assertEqual(targets_for(" hi", " there"), targets_for(" hi", " >>", " there"))
+
+    def test_a_single_arrow_is_spoken(self):
+        self.assertIn("*", targets_for(" x", " >", " y"))
+
+
 class ReadTokens(unittest.TestCase):
     def test_keeps_every_token_the_consumer_keeps(self):
         data = whisper(["[_BEG_]", " Hi", ",", " ", "", "[BLANK_AUDIO]", " B", "SD", ".", "[_TT_9]"], [" Yes"])

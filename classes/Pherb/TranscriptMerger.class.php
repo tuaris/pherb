@@ -11,8 +11,8 @@ class TranscriptMerger
     /** Start of a token that is a word of its own without a space before it. */
     private const WORD_START = '/^[\p{Ps}\p{Pi}\p{Han}\p{Hiragana}\p{Katakana}\p{Thai}\p{Lao}\p{Khmer}\p{Myanmar}]/u';
 
-    /** Mark that opens what follows: a bracket, a quote, or the dash before the words of a new speaker. */
-    private const OPENING_MARK = '/^(\s+[\p{Pd}"\']+|\s*[\p{Ps}\p{Pi}]+)$/Du';
+    /** Mark that opens what follows: a bracket, a quote, or the dash or arrows before the words of a new speaker. */
+    private const OPENING_MARK = '/^(\s+[\p{Pd}"\']+|\s*>+|\s*[\p{Ps}\p{Pi}]+)$/Du';
 
     /**
      * Merge whisper word timestamps with pyannote speaker segments.

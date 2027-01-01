@@ -20,12 +20,14 @@ use Basis\Nats\Message\Msg;
 use Pherb\CallbackSender;
 use Pherb\CpuBudget;
 use Pherb\JetStream;
+use Pherb\JobLimits;
 use Pherb\JobOptions;
 use Pherb\JobStore;
 use Pherb\PipelineDispatcher;
 use Pherb\TelemetrySender;
 use Pherb\TranscriptMerger;
 use Pherb\OutputFormatter;
+use Pherb\WhisperOutput;
 
 /**
  * Pherb Job Consumer
@@ -36,6 +38,7 @@ use Pherb\OutputFormatter;
  * - A stage is recorded before its message is sent, so an interrupted dispatch is visible
  *   as a stage without a sequence and is sent again.
  * - A heavy stage stays without a sequence until the CPU budget has room for it.
+ * - A failed stage is tried again at its retry_at, a few times, before the job fails.
  * - Workers store the event about a stage before they acknowledge its message. A stage
  *   message that is settled while no event is left to handle has therefore been lost.
  *
@@ -84,6 +87,14 @@ class PherbConsumer
     private ?IniConfig $settings;
     private ?TelemetrySender $telemetry = null;
 
+    private string $modelsPath;
+    /** How often a failed stage is tried again */
+    private int $stageRetries;
+    /** Seconds until the first of these tries. Each later one waits four times longer. */
+    private int $retryDelay;
+    /** When the next failed stage may be due to be tried again */
+    private float $nextRetryTime = 0.0;
+
     private int $recoveryInterval;
     private int $lastRecoveryTime = 0;
     private int $lastCleanupTime = 0;
@@ -111,6 +122,13 @@ class PherbConsumer
 
         // Seconds between checks for interrupted and lost jobs
         $this->recoveryInterval = (int)(getenv('PHERB_RECOVERY_INTERVAL') ?: ($settings ? $settings->getInt('recovery', 'interval', 30) : 30));
+
+        // Tries of a failed stage
+        $retries = (string)getenv('PHERB_STAGE_RETRIES');
+        $this->stageRetries = max(0, $retries !== '' ? (int)$retries : ($settings ? $settings->getInt('recovery', 'stage_retries', 2) : 2));
+        $this->retryDelay = max(1, (int)(getenv('PHERB_RETRY_DELAY') ?: ($settings ? $settings->getInt('recovery', 'retry_delay', 30) : 30)));
+
+        $this->modelsPath = JobLimits::modelsPath($settings);
 
         // Threads for the heavy stages
         $threads = (int)(getenv('PHERB_CPU_THREADS') ?: ($settings ? $settings->getInt('cpu', 'threads', CpuBudget::DEFAULT_THREADS) : CpuBudget::DEFAULT_THREADS));
@@ -174,14 +192,22 @@ class PherbConsumer
             'job.event' => 'pipeline.started',
         ]);
 
-        // Output of a stage that runs again must not be mistaken for its new output
+        $this->removeOutputsFrom($job, $stage);
+        $this->enterStage($job, $stage);
+    }
+
+    /**
+     * Remove the outputs of a stage and those after it. What a stage wrote before it runs again
+     * must not be mistaken for its new output.
+     */
+    private function removeOutputsFrom(array $job, string $stage): void
+    {
         $plan = $this->plan($job);
-        foreach (array_slice($plan, array_search($stage, $plan, true)) as $pending) {
+        foreach (array_slice($plan, (int)array_search($stage, $plan, true)) as $pending) {
             if (isset(self::STAGE_OUTPUTS[$pending])) {
-                @unlink($this->stageOutput($jobId, $pending));
+                @unlink($this->stageOutput($job['id'], $pending));
             }
         }
-        $this->enterStage($job, $stage);
     }
 
     /**
@@ -327,7 +353,7 @@ class PherbConsumer
                 $wav,
                 $output,
                 $options['model'] ?? JobOptions::DEFAULT_MODEL,
-                $options['models_dir'] ?? '/models/whisper',
+                $options['models_dir'] ?? $this->modelsPath,
                 $threads,
                 JobOptions::whisperArguments($options),
             ),
@@ -357,10 +383,17 @@ class PherbConsumer
             $this->logDaemon("[{$jobId}] Ignoring an event about an earlier attempt of stage '{$stage}'");
             return;
         }
+        $counted = isset($event['stage_seq'], $job['failed_seq']) && (int)$event['stage_seq'] <= (int)$job['failed_seq'];
+        if ($job['stage_seq'] === null && ($job['retry_at'] !== null || $counted)) {
+            $this->logDaemon("[{$jobId}] Ignoring an event about an earlier try of stage '{$stage}'");
+            return;
+        }
         $this->recordActivity();
 
         if (($event['status'] ?? '') !== 'completed') {
-            $this->failJob($job, ucfirst($stage) . ': ' . ($event['error'] ?? 'unknown error'));
+            $error = is_string($event['error'] ?? null) ? $event['error'] : 'unknown error';
+            // A stage that ran until its time limit would most likely do so again
+            $this->failStage($job, ucfirst($stage) . ": {$error}", !str_starts_with($error, 'stopped at the time limit'));
             return;
         }
 
@@ -377,6 +410,55 @@ class PherbConsumer
         }
         $plan = $this->plan($job);
         $this->enterStage($job, $plan[array_search($stage, $plan, true) + 1]);
+    }
+
+    /**
+     * Try the stage of a job again later, or fail the job after the last try.
+     *
+     * @param array    $job           Needs id, current_stage and stage_tries
+     * @param int|null $stageSequence Only while the job waits for this stage message
+     */
+    private function failStage(array $job, string $error, bool $canRetry = true, ?int $stageSequence = null): void
+    {
+        $tries = (int)$job['stage_tries'] + 1;
+        if (!$canRetry || $tries > $this->stageRetries) {
+            $this->failJob($job, $tries > 1 ? "{$error} (tried {$tries} times)" : $error, $stageSequence);
+            return;
+        }
+        $delay = $this->retryDelay * 4 ** ($tries - 1);
+        if (!$this->jobStore->scheduleRetry($job['id'], $delay, $stageSequence)) {
+            return;
+        }
+        $this->budgetChanged = true;
+        $this->nextRetryTime = min($this->nextRetryTime, microtime(true) + $delay);
+        $this->logDaemon("[{$job['id']}] Stage failed, next try in {$delay} s: {$error}");
+        $stage = $this->currentStage($job);
+        $this->otlpEmit('Stage failed, trying again', EnchiladaOTLP::SEVERITY_WARN, [
+            'job.id' => $job['id'],
+            'job.stage' => $stage,
+            'job.event' => 'stage.retry',
+            'job.error' => $error,
+            'job.stage_duration_ms' => $this->popStageDuration($job['id'], $stage),
+        ]);
+    }
+
+    /**
+     * Continue the jobs whose failed stage is due to be tried again.
+     */
+    private function retryStages(): void
+    {
+        if (microtime(true) < $this->nextRetryTime) {
+            return;
+        }
+        foreach ($this->jobStore->listDueRetries() as $jobId) {
+            $job = $this->jobStore->get($jobId);
+            $stage = $this->resumeStage($job);
+            $this->logDaemon("[{$jobId}] Trying stage '{$stage}' again");
+            $this->removeOutputsFrom($job, $stage);
+            $this->enterStage($job, $stage);
+        }
+        $seconds = $this->jobStore->secondsToNextRetry();
+        $this->nextRetryTime = $seconds === null ? INF : microtime(true) + $seconds;
     }
 
     /**
@@ -469,8 +551,8 @@ class PherbConsumer
             throw new \RuntimeException("Whisper output not found: {$whisperFile}");
         }
 
-        $rawData = json_decode(file_get_contents($whisperFile), true);
-        if (!is_array($rawData)) {
+        $rawData = WhisperOutput::decode(file_get_contents($whisperFile));
+        if ($rawData === null) {
             throw new \RuntimeException("Invalid whisper output JSON");
         }
 
@@ -495,6 +577,7 @@ class PherbConsumer
             $this->logDaemon("[{$jobId}] Applied alignment data");
         }
         $whisperResult = $this->removeMarks($whisperResult);
+        $whisperResult['segments'] = WhisperOutput::joinDividedCharacters($whisperResult['segments'] ?? []);
 
         // Merge transcript with speaker info
         $segments = ($diarize && !empty($speakerSegments))
@@ -549,6 +632,7 @@ class PherbConsumer
     private function recoverJobs(): void
     {
         $this->budgetChanged = true;
+        $this->nextRetryTime = 0.0;
         $this->untakenJobs = [];
         $jobs = $this->jobStore->listUnfinished($this->recoveryInterval);
         if (!$jobs) {
@@ -577,7 +661,7 @@ class PherbConsumer
         }
         foreach ($lost as $row) {
             $stage = ucfirst($this->currentStage($row));
-            $this->failJob($row, "{$stage}: the stage ended without reporting a result", (int)$row['stage_seq']);
+            $this->failStage($row, "{$stage}: the stage ended without reporting a result", true, (int)$row['stage_seq']);
         }
     }
 
@@ -923,6 +1007,7 @@ class PherbConsumer
                     $this->handleMessage($consumer, $message);
                 }
                 $this->housekeeping();
+                $this->retryStages();
                 $this->sendHeavyStages();
                 $this->sendCallbacks();
                 $delay = 1;

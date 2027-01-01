@@ -84,15 +84,48 @@ class JobStore
     }
 
     /**
-     * Record that a job enters a stage whose message is not sent yet.
+     * Record that a job enters a stage whose message is not sent yet. Another stage than before
+     * has no failed tries.
      */
     public function beginStage(string $id, string $stage): void
     {
         $stmt = $this->db->prepare(
-            "UPDATE jobs SET current_stage = :stage, stage_seq = NULL, stage_at = NOW()
+            "UPDATE jobs SET stage_tries = IF(current_stage <=> :same, stage_tries, 0),
+                current_stage = :stage, stage_seq = NULL, stage_at = NOW(), retry_at = NULL
              WHERE id = :id AND status = 'processing'"
         );
-        $stmt->execute(['id' => $id, 'stage' => $stage]);
+        $stmt->execute(['id' => $id, 'same' => $stage, 'stage' => $stage]);
+    }
+
+    /**
+     * Record that the current stage of a job failed and when it is tried again, as a new attempt.
+     *
+     * @param int|null $stageSequence Only while the job waits for this stage message
+     * @return bool False if the job is no longer waiting for it
+     */
+    public function scheduleRetry(string $id, int $delaySeconds, ?int $stageSequence): bool
+    {
+        $stmt = $this->db->prepare(
+            "UPDATE jobs SET failed_seq = COALESCE(stage_seq, failed_seq), stage_seq = NULL, stage_at = NOW(),
+                stage_tries = stage_tries + 1, attempt = attempt + 1, retry_at = DATE_ADD(NOW(), INTERVAL :delay SECOND)
+             WHERE id = :id AND status = 'processing' AND retry_at IS NULL" . ($stageSequence === null ? '' : ' AND stage_seq = :seq')
+        );
+        $stmt->execute(['id' => $id, 'delay' => $delaySeconds] + ($stageSequence === null ? [] : ['seq' => $stageSequence]));
+        return $stmt->rowCount() > 0;
+    }
+
+    /** The IDs of the jobs whose failed stage is due to be tried again. */
+    public function listDueRetries(): array
+    {
+        return $this->db->query("SELECT id FROM jobs WHERE status = 'processing' AND retry_at <= NOW() ORDER BY created_at, id")
+            ->fetchAll(\PDO::FETCH_COLUMN);
+    }
+
+    /** Seconds until the next failed stage is due to be tried again, or null if there is none. */
+    public function secondsToNextRetry(): ?int
+    {
+        $seconds = $this->db->query("SELECT TIMESTAMPDIFF(SECOND, NOW(), MIN(retry_at)) FROM jobs WHERE status = 'processing'")->fetchColumn();
+        return $seconds === null ? null : max(0, (int)$seconds);
     }
 
     /**
@@ -109,13 +142,13 @@ class JobStore
 
     /**
      * The processing jobs in one of these stages, the oldest job first. Without a stage_seq the
-     * stage was not sent yet.
+     * stage was not sent yet. A stage that failed is missing until it is tried again.
      */
     public function listInStages(array $stages): array
     {
         $stmt = $this->db->prepare(
             "SELECT id, current_stage, stage_seq, options FROM jobs
-             WHERE status = 'processing' AND current_stage IN (" . implode(', ', array_fill(0, count($stages), '?')) . ')
+             WHERE status = 'processing' AND retry_at IS NULL AND current_stage IN (" . implode(', ', array_fill(0, count($stages), '?')) . ')
              ORDER BY created_at, id'
         );
         $stmt->execute($stages);
@@ -138,13 +171,13 @@ class JobStore
      * List the jobs that are not finished, oldest first.
      *
      * A processing job is listed only once its stage is older than $graceSeconds, so a
-     * stage that is just being sent is left alone.
+     * stage that is just being sent is left alone. So is one that waits for its next try.
      */
     public function listUnfinished(int $graceSeconds): array
     {
         $stmt = $this->db->prepare(
-            "SELECT id, status, current_stage, stage_seq FROM jobs
-             WHERE status = 'queued' OR (status = 'processing'
+            "SELECT id, status, current_stage, stage_seq, stage_tries FROM jobs
+             WHERE status = 'queued' OR (status = 'processing' AND retry_at IS NULL
                 AND (stage_at IS NULL OR stage_at <= DATE_SUB(NOW(), INTERVAL :grace SECOND)))
              ORDER BY created_at"
         );
@@ -162,7 +195,7 @@ class JobStore
     {
         $stmt = $this->db->prepare(
             "UPDATE jobs SET status = 'queued', attempt = attempt + 1, stage_seq = NULL, stage_at = NULL,
-                error_message = NULL, completed_at = NULL, callback_at = NULL
+                stage_tries = 0, retry_at = NULL, error_message = NULL, completed_at = NULL, callback_at = NULL
              WHERE id = :id AND status = 'failed'"
         );
         $stmt->execute(['id' => $id]);

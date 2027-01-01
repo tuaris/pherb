@@ -24,6 +24,8 @@ final class Stack
     private array $processes = [];
     private string $root;
     private string $workerBin;
+    /** @var resource Lock on the ports of this stack, held until the process ends */
+    private mixed $portLock;
 
     public function __construct()
     {
@@ -36,7 +38,7 @@ final class Stack
         mkdir("{$this->dir}/audio/outputs", 0755, true);
         mkdir("{$this->dir}/conf");
         mkdir("{$this->dir}/tmp");
-        [$this->natsPort, $this->natsHttpPort, $this->dbPort, $this->apiPort, $this->receiverPort] = self::freePorts(5);
+        [$this->natsPort, $this->natsHttpPort, $this->dbPort, $this->apiPort, $this->receiverPort] = $this->reservePorts(5);
     }
 
     public function start(): void
@@ -125,9 +127,9 @@ final class Stack
         return "{$this->root}/bin/pherb-consumer";
     }
 
-    public function startApi(): void
+    public function startApi(array $env = []): void
     {
-        $this->spawn('api', ['php', '-S', "127.0.0.1:{$this->apiPort}", "{$this->root}/api/index.php"], $this->environment());
+        $this->spawn('api', ['php', '-S', "127.0.0.1:{$this->apiPort}", "{$this->root}/api/index.php"], $env + $this->environment());
         self::until(fn () => @fsockopen('127.0.0.1', $this->apiPort), 10, 'the API');
     }
 
@@ -194,6 +196,12 @@ final class Stack
         $this->db->prepare('UPDATE jobs SET callback_at = NOW() WHERE id = ? AND callback_at IS NOT NULL')->execute([$id]);
     }
 
+    /** Make the next try of a failed stage due now. */
+    public function hastenRetry(string $id): void
+    {
+        $this->db->prepare('UPDATE jobs SET retry_at = NOW() WHERE id = ? AND retry_at IS NOT NULL')->execute([$id]);
+    }
+
     /** The processes of this stack's consumer that are sending a callback or telemetry. */
     public function sendingPids(): array
     {
@@ -223,7 +231,8 @@ final class Stack
             'PHERB_DB_HOST' => '127.0.0.1', 'PHERB_DB_PORT' => (string)$this->dbPort, 'PHERB_DB_NAME' => 'pherb',
             'PHERB_DB_USER' => 'pherb', 'PHERB_DB_PASS' => 'test',
             'PHERB_AUDIO_PATH' => "{$this->dir}/audio", 'PHERB_OUTPUT_PATH' => "{$this->dir}/audio/outputs",
-            'PHERB_RECOVERY_INTERVAL' => '2',
+            'PHERB_RECOVERY_INTERVAL' => '2', 'PHERB_STAGE_RETRIES' => '0',
+            'PHERB_CALLBACK_HOSTS' => '127.0.0.1', 'PHERB_DELIVERY_FOLDERS' => "{$this->dir}/delivered",
         ];
     }
 
@@ -403,14 +412,28 @@ final class Stack
         return implode("\n", $output);
     }
 
-    private static function freePorts(int $count): array
+    /**
+     * Reserve ports that stay free while a server is stopped.
+     *
+     * They are below the range the system hands out to other programs, and a lock keeps the
+     * stacks that run at the same time apart.
+     */
+    private function reservePorts(int $count): array
     {
-        $sockets = $ports = [];
-        for ($i = 0; $i < $count; $i++) {
-            $sockets[$i] = stream_socket_server('tcp://127.0.0.1:0');
-            $ports[$i] = (int)substr(strrchr(stream_socket_get_name($sockets[$i], false), ':'), 1);
+        $blocks = range(20, 89);
+        shuffle($blocks);
+        foreach ($blocks as $block) {
+            $lock = fopen(sys_get_temp_dir() . "/pherb-test-ports-{$block}", 'c');
+            if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) continue;
+            $ports = range($block * 100 + 50, $block * 100 + 49 + $count);
+            $sockets = array_map(fn ($port) => @stream_socket_server("tcp://127.0.0.1:{$port}"), $ports);
+            $free = !in_array(false, $sockets, true);
+            array_map('fclose', array_filter($sockets));
+            if ($free) {
+                $this->portLock = $lock;
+                return $ports;
+            }
         }
-        array_map('fclose', $sockets);
-        return $ports;
+        throw new RuntimeException('No free ports');
     }
 }

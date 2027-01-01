@@ -33,7 +33,7 @@ import unicodedata
 from typing import NamedTuple, Optional
 
 WHITESPACE = " \t\n\r\0\x0b"  # what PHP trim() removes in the consumer
-SPECIAL_TOKEN = re.compile(r"\[.*\]")  # [_BEG_], [_TT_208], ...
+SPECIAL_TOKEN = re.compile(r"\[.*\]|>{2,}")  # [_BEG_], [_TT_208], ..., >> for a new speaker
 APOSTROPHES = str.maketrans("\u2018\u2019", "''")
 SEPARATOR = "|"
 

@@ -54,7 +54,7 @@ paths:
               properties:
                 audio:
                   type: string
-                  description: Filename relative to audio storage root
+                  description: Path of a file in the audio folder, relative to it
                   example: meeting-2026-05-19.wav
                 options:
                   type: object
@@ -92,11 +92,29 @@ paths:
                       type: string
                       enum: [json, srt, vtt]
                       default: json
+                    threads:
+                      type: integer
+                      description: Threads for Whisper, up to the CPU budget of the server. Without it, the budget decides.
+                    models_dir:
+                      type: string
+                      description: Folder in the models folder of the server to take the model from
+                    delivery:
+                      type: object
+                      required: [method]
+                      description: What to do with the result besides keeping it. Needs a worker for the stage `deliver`.
+                      properties:
+                        method:
+                          type: string
+                          enum: [copy, noop]
+                        path:
+                          type: string
+                          description: File to copy the result to, in a folder that the settings of the server allow
                 callback_url:
                   type: string
                   format: uri
                   description: >-
-                    Optional address that gets a POST request when the job is completed or failed. The body has
+                    Optional address that gets a POST request when the job is completed or failed. The settings of
+                    the server must allow its host. The body has
                     `job_id`, `status`, `result_path` (null for a failed job), `completed_at` and, for a failed
                     job, `error`. A job that is retried reports again. A request without a 2xx answer within 10 seconds
                     is sent again, up to 6 times over about 31 hours, so the same report can arrive twice.
@@ -118,7 +136,9 @@ paths:
                   nats_published:
                     type: boolean
         '400':
-          description: A required field is missing, or the options cannot work. `error` gives the reason.
+          description: >-
+            A required field is missing, the options cannot work, or the settings of the server do not allow
+            them. `error` gives the reason.
         '404':
           description: Audio file not found
 
@@ -168,6 +188,50 @@ paths:
         '404':
           description: Job not found
 
+  /jobs/{id}/retry:
+    post:
+      summary: Continue a failed job at the stage that failed
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The job is queued again
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  job_id:
+                    type: string
+                  status:
+                    type: string
+                    example: queued
+                  message:
+                    type: string
+                  nats_published:
+                    type: boolean
+        '400':
+          description: The settings no longer allow what the job asks for. `error` gives the reason.
+        '404':
+          description: Job not found
+        '409':
+          description: The job has not failed
+
+  /metrics:
+    get:
+      summary: Metrics for Prometheus
+      responses:
+        '200':
+          description: Number of jobs by status, average duration, and the state and memory of the consumer
+          content:
+            text/plain:
+              schema:
+                type: string
+
 components:
   schemas:
     JobSummary:
@@ -198,6 +262,10 @@ components:
           type: string
         status:
           type: string
+          enum: [queued, processing, completed, failed]
+        current_stage:
+          type: string
+          nullable: true
         audio_path:
           type: string
         created_at:
@@ -211,6 +279,11 @@ components:
           type: string
           format: date-time
           nullable: true
+        retry_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: When a stage that failed is tried again. Null if none is waiting for that.
         result_url:
           type: string
           nullable: true

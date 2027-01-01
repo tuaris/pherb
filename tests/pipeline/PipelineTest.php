@@ -115,6 +115,35 @@ final class PipelineTest extends TestCase
         $this->assertEquals([[0, 1], [3, 5], [7, 9], [11, 12]], array_map(fn ($segment) => [$segment['start'], $segment['end']], $segments));
     }
 
+    public function testArrowsBelongToTheNextWord(): void
+    {
+        $segments = $this->transcribe(
+            [[' type', ' of', ' error', '.', ' >>', ' Right', ',', ' a', '>', 'b', '.', ' >', '>', ' Yes', '.']],
+            [[0, 5, 'A'], [5, 11, 'B'], [13, 15, 'A']]
+        );
+        $this->assertSame([['A', 'type of error.'], ['B', '>> Right, a>b.'], ['A', '>> Yes.']], $this->turns($segments));
+    }
+
+    /** Whisper can divide the bytes of one character between two or more tokens. */
+    public function testCharactersDividedBetweenTokensAreJoined(): void
+    {
+        $token = fn (string $text, int $second) => '{"text":"' . $text . '","p":0.9,"offsets":{"from":' . $second * 1000 . ',"to":' . ($second + 1) * 1000 . '}}';
+        $tokens = [$token('[_BEG_]', 0), $token('你', 0), $token("\xE9", 1), $token("\xBE", 2), $token("\x99好", 3), $token(" a\xF0\x9F", 4), $token("\x98\x80", 5), $token(" \\\"x\\\"", 6), $token("\xFF", 7)];
+        $whisper = '{"transcription":[{"offsets":{"from":0,"to":8000},"text":"你龙好 a😀 \"x\"' . "\xFF" . '","tokens":[' . implode(',', $tokens) . ']}]}';
+        $words = [['你', 0, 1], ['龙好', 1, 4], ['a😀', 4, 6], ['"x"', 6, 7], ["\u{FFFD}", 7, 8]];
+        foreach ([[false, [], $words], [true, [], $words], [false, [[0, 0], [0, 0.5], [1, 1.5], [2, 2.5], [3, 3.5], [4, 4.5], [5, 5.5], [6, 6.5], [7, 7.5]],
+            [['你', 0, 0.5], ['龙好', 1, 3.5], ['a😀', 4, 5.5], ['"x"', 6, 6.5], ["\u{FFFD}", 7, 7.5]]]] as [$diarize, $aligned, $expected]) {
+            $align = json_encode(['words' => array_map(fn ($times) => array_combine(['start', 'end'], $times), $aligned)]);
+            $id = self::$stack->submit("whisper-output={$whisper}\npyannote-output={\"segments\":[{\"start\":0,\"end\":9,\"speaker\":\"A\"}]}\nalign-output={$align}",
+                ['diarize' => $diarize, 'align' => (bool)$aligned]);
+            $job = self::$stack->settle($id, 10);
+            $this->assertSame('completed', $job['status'], (string)$job['error_message']);
+            $segment = json_decode(file_get_contents($job['result_path']), true)['segments'][0];
+            $this->assertSame("你龙好 a😀 \"x\"\u{FFFD}", $segment['text']);
+            $this->assertEquals($expected, array_map(fn ($word) => [$word['word'], $word['start'], $word['end']], $segment['words']));
+        }
+    }
+
     public function testLanguagesWithoutSpacesAreDividedBetweenSpeakers(): void
     {
         $segments = $this->transcribe([['[_BEG_]', '你好', '吗', '？', '我', '很好', '。'], ['谢谢', '。']], [[0, 3.8, 'A'], [3.9, 9, 'B']]);
@@ -314,6 +343,85 @@ final class PipelineTest extends TestCase
             $this->assertSame('completed', self::$stack->settle($id, 10)['status']);
             $this->assertSame(1, self::$stack->runs($id, 'whisper'));
         }
+    }
+
+    public function testFailedStageIsTriedAgain(): void
+    {
+        self::$stack->restartConsumer(['PHERB_STAGE_RETRIES' => '', 'PHERB_RECOVERY_INTERVAL' => '60']);
+        foreach (['convert', 'whisper'] as $stage) {
+            $id = self::$stack->submitWithCallback(self::$stack->startReceiver(), "{$stage}=fail-once");
+            Stack::until(fn () => self::$stack->job($id)['retry_at'] !== null, 8, 'the failure');
+            $this->assertSame('processing', self::$stack->job($id)['status']);
+            $this->assertSame('completed', self::$stack->settle(self::$stack->submit(''), 10)['status'], 'other jobs do not wait for it');
+            $this->assertSame(1, self::$stack->runs($id, $stage), 'not before its time');
+            self::$stack->hastenRetry($id);
+            self::$stack->stop('consumer');
+            self::$stack->startConsumer(['PHERB_STAGE_RETRIES' => '', 'PHERB_RECOVERY_INTERVAL' => '60']);
+            $this->assertSame('completed', self::$stack->settle($id, 8)['status']);
+            $this->assertSame(2, self::$stack->runs($id, $stage));
+            Stack::until(fn () => self::$stack->callbacks($id), 5, 'the callback');
+            $this->assertSame(['completed'], array_column(self::$stack->callbacks($id), 'status'), 'the failure is not reported');
+            self::$stack->stop('receiver');
+        }
+    }
+
+    public function testRetryComesAtItsTimeWithoutARestart(): void
+    {
+        self::$stack->restartConsumer(['PHERB_STAGE_RETRIES' => '1', 'PHERB_RETRY_DELAY' => '2', 'PHERB_RECOVERY_INTERVAL' => '60']);
+        $ids = array_map(fn ($stage) => self::$stack->submit("{$stage}=fail-once", ['align' => true]), ['convert', 'align']);
+        foreach ($ids as $id) {
+            $this->assertSame('completed', self::$stack->settle($id, 12)['status']);
+        }
+        $this->assertSame([1, 1, 2], array_map(fn ($stage) => self::$stack->runs($ids[1], $stage), ['convert', 'whisper', 'align']));
+    }
+
+    public function testStageThatKeepsFailingFailsTheJob(): void
+    {
+        self::$stack->startApi();
+        self::$stack->restartConsumer(['PHERB_STAGE_RETRIES' => '2', 'PHERB_RETRY_DELAY' => '1']);
+        self::$stack->writeAudio('luckless', 'whisper=fail');
+        $id = self::$stack->post('/jobs', ['audio' => 'luckless.txt', 'diarize' => false])['job_id'];
+        $this->assertSame('failed', self::$stack->settle($id, 20)['status']);
+        $this->assertSame(3, self::$stack->runs('luckless', 'whisper'));
+        $this->assertSame('Whisper: exit 1: no luck (tried 3 times)', preg_replace('/\s+/', ' ', self::$stack->get("/jobs/{$id}")['error']));
+        $this->assertSame(1, self::$stack->runs('luckless', 'convert'));
+        self::$stack->post("/jobs/{$id}/retry", []);
+        $this->assertSame('failed', self::$stack->settle($id, 20)['status']);
+        $this->assertSame(6, self::$stack->runs('luckless', 'whisper'), 'a retry by hand starts counting anew');
+    }
+
+    public function testStageAtItsTimeLimitIsNotTriedAgain(): void
+    {
+        self::$stack->restartConsumer(['PHERB_STAGE_RETRIES' => '2', 'PHERB_RETRY_DELAY' => '1']);
+        $id = self::$stack->submit('whisper=slow 300');
+        $this->assertSame('failed', self::$stack->settle($id, Stack::TIME_LIMIT_S + 5)['status']);
+        $this->assertSame(1, self::$stack->runs($id, 'whisper'));
+    }
+
+    public function testRepeatedEventAboutAFailureCountsOnce(): void
+    {
+        self::$stack->restartConsumer(['PHERB_STAGE_RETRIES' => '1']);
+        $id = self::$stack->submit('whisper=slow 2');
+        self::$stack->waitForRun($id, 'whisper');
+        $event = json_encode(['job_id' => $id, 'stage' => 'whisper', 'status' => 'failed', 'error' => 'x', 'stage_seq' => (int)self::$stack->job($id)['stage_seq']]);
+        foreach (range(1, 3) as $n) {
+            self::$stack->nats('pub', 'pherb.pipeline.completed', $event);
+        }
+        sleep(1);
+        $this->assertSame(['processing', 1], [self::$stack->job($id)['status'], (int)self::$stack->job($id)['stage_tries']]);
+        self::$stack->hastenRetry($id);
+        $this->assertSame('completed', self::$stack->settle($id, 15)['status']);
+    }
+
+    public function testLostStageIsSentAgain(): void
+    {
+        self::$stack->restartConsumer(['PHERB_STAGE_RETRIES' => '1', 'PHERB_RETRY_DELAY' => '1']);
+        self::$stack->stop('worker-align');
+        $id = self::$stack->submit('', ['align' => true]);
+        Stack::until(fn () => self::$stack->job($id)['current_stage'] === 'align' && self::$stack->job($id)['stage_seq'] !== null, 8, 'the align message');
+        self::$stack->nats('stream', 'purge', 'PHERB', '--subject=pherb.stage.align', '--force');
+        self::$stack->startWorker('align');
+        $this->assertSame('completed', self::$stack->settle($id, 15)['status']);
     }
 
     /** The recovery interval is long, so only the end of a stage can start the next one. */
@@ -770,6 +878,62 @@ final class PipelineTest extends TestCase
         $this->assertStringContainsString('Invalid options', self::$stack->post('/jobs', ['audio' => 'refused.txt', 'options' => 'fast'])['error'] ?? '');
         $count = self::$stack->db->query("SELECT COUNT(*) FROM jobs WHERE audio_path = 'refused.txt'")->fetchColumn();
         $this->assertSame(0, (int)$count);
+    }
+
+    public function testJobsStayInTheirFolders(): void
+    {
+        self::$stack->startApi();
+        self::$stack->writeAudio('inside', '');
+        $dir = self::$stack->dir;
+        file_put_contents("{$dir}/secret.txt", 'x');
+        symlink("{$dir}/secret.txt", "{$dir}/audio/link.txt");
+        mkdir("{$dir}/audio-other");
+        file_put_contents("{$dir}/audio-other/a.txt", 'x');
+        $error = fn (array $job) => self::$stack->post('/jobs', $job + ['audio' => 'inside.txt', 'diarize' => false])['error'] ?? null;
+        $text = fn (mixed $error) => is_array($error) ? json_encode($error) : (string)$error;
+        foreach (['../secret.txt', 'outputs/../../secret.txt', 'link.txt', '../audio-other/a.txt', ['x'], '.'] as $audio) {
+            $this->assertStringContainsString('audio', $text($error(['audio' => $audio])), json_encode($audio));
+        }
+        foreach (['/etc', '/models/whisper/../../etc', '/models/whisper2', 'models', ['x']] as $folder) {
+            $this->assertStringContainsString('models_dir', $text($error(['options' => ['models_dir' => $folder]])), json_encode($folder));
+        }
+        foreach (['../../etc/x', 'a/b', '', "a\0", '-x y'] as $model) {
+            $this->assertStringContainsString('model', $text($error(['model' => $model])), json_encode($model));
+        }
+        foreach ([['method' => 'copy', 'path' => '/etc/x'], ['method' => 'copy', 'url' => "{$dir}/delivered/../x"], ['method' => 'copy', 'path' => "{$dir}/delivered"],
+            ['method' => 'copy'], ['method' => 'copy', 'url' => "{$dir}/delivered/a", 'path' => '/etc/x'], ['method' => 'sftp'], 'copy', ['method' => ['x']]] as $delivery) {
+            $this->assertStringContainsString('delivery', $text($error(['options' => ['delivery' => $delivery]])), json_encode($delivery));
+        }
+        foreach (['file:///etc/passwd', 'gopher://127.0.0.1/', 'http://10.0.0.1/', 'http://127.0.0.1@10.0.0.1/', 'http://10.0.0.1\\@127.0.0.1/', "http://127.0.0.1/\n", '127.0.0.1', ['x']] as $url) {
+            $this->assertStringContainsString('callback_url', $text($error(['callback_url' => $url])), json_encode($url));
+        }
+        foreach ([['options' => ['models_dir' => '/models/whisper/']], ['model' => 'large-v3-turbo-q5_0'], ['callback_url' => 'http://127.0.0.1:1/x?y=z'],
+            ['options' => ['delivery' => ['method' => 'copy', 'path' => "{$dir}/delivered/sub/a.json"]]], ['options' => ['delivery' => ['method' => 'noop']]], ['audio' => '/inside.txt']] as $job) {
+            $this->assertNull($error($job), json_encode($job));
+        }
+        $old = self::$stack->submit('', ['models_dir' => '/etc'], false);
+        self::$stack->db->exec("UPDATE jobs SET status = 'failed' WHERE id = '{$old}'");
+        $this->assertStringContainsString('models_dir', $text(self::$stack->post("/jobs/{$old}/retry", [])['error'] ?? ''), 'a retry is checked too');
+    }
+
+    public function testCallbacksAndDeliveryNeedPermission(): void
+    {
+        self::$stack->writeAudio('inside', '');
+        $try = function (string $hosts, string $url): bool {
+            self::$stack->startApi(['PHERB_CALLBACK_HOSTS' => $hosts, 'PHERB_DELIVERY_FOLDERS' => '']);
+            $accepted = isset(self::$stack->post('/jobs', ['audio' => 'inside.txt', 'callback_url' => $url])['job_id']);
+            $delivery = ['delivery' => ['method' => 'copy', 'path' => '/x/y']];
+            $this->assertArrayNotHasKey('job_id', self::$stack->post('/jobs', ['audio' => 'inside.txt', 'options' => $delivery]));
+            self::$stack->stop('api');
+            return $accepted;
+        };
+        $this->assertFalse($try('', 'http://example.com/'), 'without the setting');
+        $this->assertTrue($try('a.test, Example.com', 'https://example.COM:8443/x'));
+        $this->assertTrue($try('example.com:8443', 'https://example.com:8443/x'));
+        $this->assertFalse($try('example.com:8443', 'https://example.com/x'));
+        $this->assertTrue($try('*.example.com', 'https://a.example.com/'));
+        $this->assertFalse($try('*.example.com', 'https://badexample.com/'));
+        $this->assertTrue($try('*', 'http://anything.test/'));
     }
 
     public function testResultHasTheRequestedFormat(): void

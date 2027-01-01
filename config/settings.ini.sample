@@ -9,16 +9,23 @@ password =
 host = 127.0.0.1
 port = 4222
 
-[worker]
-; pherb-worker is a generic NATS-to-process bridge. It subscribes to subjects
-; defined in its own config (worker.conf) and runs configured commands.
-; The consumer dispatches to pherb.worker.{convert,whisper,pyannote,align}
-; with audio_path + output_path in the payload. Workers can be deployed in
-; any jail or host — they just need NATS access and shared storage.
+; The workers have a file of their own, worker.conf. See worker.conf.sample.
 
 [storage]
+; A job can use only audio files in this folder
 audio_path = /data/audio
 output_path = /data/audio/outputs
+; Folder with the Whisper models, as the whisper worker sees it
+models_path = /models/whisper
+
+[callbacks]
+; Hosts that a job may name in callback_url, separated by commas. Empty = none.
+; "host" allows all its ports, "host:port" one, "*.example.com" all names below it, "*" any host.
+hosts =
+
+[delivery]
+; Folders that a job may have its result copied to, separated by commas. Empty = none.
+folders =
 
 [cpu]
 ; The stages whisper, pyannote and align run only while their threads together stay within
@@ -32,6 +39,10 @@ stage_threads = 0
 [recovery]
 ; Seconds between checks for jobs that were interrupted or whose stage was lost
 interval = 30
+; How often a failed stage is tried again before the job fails (0 = never)
+stage_retries = 2
+; Seconds until the first of these tries. Each later one waits four times longer.
+retry_delay = 30
 
 [cleanup]
 ; Delete completed/failed jobs older than this many days
