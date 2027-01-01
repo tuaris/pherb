@@ -11,6 +11,9 @@ class TranscriptMerger
     /** Start of a token that is a word of its own without a space before it. */
     private const WORD_START = '/^[\p{Ps}\p{Pi}\p{Han}\p{Hiragana}\p{Katakana}\p{Thai}\p{Lao}\p{Khmer}\p{Myanmar}]/u';
 
+    /** Mark that opens what follows: a bracket, a quote, or the dash before the words of a new speaker. */
+    private const OPENING_MARK = '/^(\s+[\p{Pd}"\']+|\s*[\p{Ps}\p{Pi}]+)$/Du';
+
     /**
      * Merge whisper word timestamps with pyannote speaker segments.
      *
@@ -25,9 +28,17 @@ class TranscriptMerger
 
         // Assign each word to a speaker. Its other pieces and its punctuation follow.
         $speaker = null;
-        foreach ($words as &$word) {
+        foreach ($words as $n => &$word) {
             if ($speaker === null || preg_match('/^\s/', $word['raw']) || preg_match(self::WORD_START, $word['raw'])) {
-                $speaker = $this->findSpeaker($word['start'], $word['end'], $speakerSegments);
+                // An opening mark has no useful time of its own, so it takes that of the word it opens
+                $opened = $n;
+                while (isset($words[$opened + 1]) && preg_match(self::OPENING_MARK, $words[$opened]['raw'])) {
+                    $opened++;
+                }
+                $speaker = $this->findSpeaker($words[$opened]['start'], $words[$opened]['end'], $speakerSegments);
+                if ($opened !== $n) {
+                    $word['start'] = $word['end'] = $words[$opened]['start'];
+                }
             }
             $word['speaker'] = $speaker;
         }

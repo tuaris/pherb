@@ -103,6 +103,18 @@ final class PipelineTest extends TestCase
         $this->assertSame([['A', 'One two three'], ['B', 'four five six.'], ['A', 'Seven eight nine'], ['B', 'ten.']], $this->turns($segments));
     }
 
+    /** Alignment gives a mark no duration and puts it at the end of the word before. */
+    public function testOpeningMarksBelongToTheNextWord(): void
+    {
+        $segments = $this->transcribe(
+            [[' Okay', '.', ' -', ' Self', '-', 'made', '.'], [' (', 'laughs', ')', ' Right', '--', ' -', ' "', 'No', '"', ' -']],
+            [[0, 1, 'A'], [3, 5, 'B'], [7, 9, 'A'], [11, 12, 'B']],
+            [[0, 1], [1, 1], [1, 1], [3, 4], [4, 4], [4, 5], [5, 5], [5, 5], [7, 8], [8, 8], [8, 9], [9, 9], [9, 9], [9, 9], [11, 12], [12, 12], [12, 12]]
+        );
+        $this->assertSame([['A', 'Okay.'], ['B', '- Self-made.'], ['A', '(laughs) Right--'], ['B', '- "No" -']], $this->turns($segments));
+        $this->assertEquals([[0, 1], [3, 5], [7, 9], [11, 12]], array_map(fn ($segment) => [$segment['start'], $segment['end']], $segments));
+    }
+
     public function testLanguagesWithoutSpacesAreDividedBetweenSpeakers(): void
     {
         $segments = $this->transcribe([['[_BEG_]', '你好', '吗', '？', '我', '很好', '。'], ['谢谢', '。']], [[0, 3.8, 'A'], [3.9, 9, 'B']]);
