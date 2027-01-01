@@ -86,9 +86,44 @@ final class Stack
         self::until(fn () => @file_get_contents("http://127.0.0.1:{$this->natsHttpPort}/healthz"), 10, 'NATS');
     }
 
-    public function startConsumer(): void
+    public function startConsumer(array $env = []): void
     {
-        $this->spawn('consumer', ['php', "{$this->root}/bin/pherb-consumer"], $this->environment());
+        $this->spawn('consumer', ['php', "{$this->root}/bin/pherb-consumer"], $env + $this->environment());
+    }
+
+    /** Start the consumer anew with telemetry sent to an address. */
+    public function sendTelemetryTo(string $url): void
+    {
+        $this->stop('consumer');
+        $this->startConsumer(['OTLP_ENDPOINT' => $url, 'OTLP_ENVIRONMENT' => 'testing']);
+    }
+
+    /** The telemetry records received about a job, each with its attributes as 'job.id' => value and so on. */
+    public function telemetry(string $id): array
+    {
+        $records = [];
+        foreach (@file("{$this->dir}/callbacks") ?: [] as $line) {
+            foreach (json_decode($line, true)['resourceLogs'] ?? [] as $resource) {
+                $values = fn (array $list) => array_map(fn ($value) => reset($value), array_column($list, 'value', 'key'));
+                foreach ($resource['scopeLogs'][0]['logRecords'] as $record) {
+                    $record['attributes'] = $values($record['attributes']);
+                    $record['resource'] = $values($resource['resource']['attributes']);
+                    if ($record['attributes']['job.id'] === $id) $records[] = $record;
+                }
+            }
+        }
+        return $records;
+    }
+
+    /** Run PHP code with Pherb loaded. Returns what it prints. */
+    public function php(string $code): string
+    {
+        return $this->run(implode(' ', array_map('escapeshellarg', ['php', '-r', "require '{$this->root}/system/bootstrap.inc.php'; {$code}"])));
+    }
+
+    public function consumerProgram(): string
+    {
+        return "{$this->root}/bin/pherb-consumer";
     }
 
     public function startApi(): void
@@ -160,7 +195,7 @@ final class Stack
         $this->db->prepare('UPDATE jobs SET callback_at = NOW() WHERE id = ? AND callback_at IS NOT NULL')->execute([$id]);
     }
 
-    /** The processes of this stack's consumer that are sending a callback. */
+    /** The processes of this stack's consumer that are sending a callback or telemetry. */
     public function sendingPids(): array
     {
         $pid = proc_get_status($this->processes['consumer'])['pid'];

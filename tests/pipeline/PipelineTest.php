@@ -527,6 +527,89 @@ final class PipelineTest extends TestCase
         $this->assertLessThanOrEqual(8, count(self::$stack->sendingPids()));
     }
 
+    public function testTelemetryReportsAJob(): void
+    {
+        self::$stack->sendTelemetryTo(self::$stack->startReceiver());
+        $started = microtime(true);
+        $id = self::$stack->submit('');
+        $this->assertSame('completed', self::$stack->settle($id, 10)['status']);
+        self::$stack->stop('consumer');
+        $ended = microtime(true);
+        Stack::until(fn () => count(self::$stack->telemetry($id)) >= 4, 5, 'the records left when the consumer stops');
+
+        $records = self::$stack->telemetry($id);
+        $this->assertSame(['Pipeline started', 'Stage completed', 'Stage completed', 'Pipeline completed'],
+            array_map(fn ($record) => $record['body']['stringValue'], $records));
+        $this->assertSame('whisper', $records[2]['attributes']['job.stage']);
+        $this->assertSame(['pherb-consumer', 'testing'],
+            [$records[0]['resource']['service.name'], $records[0]['resource']['deployment.environment']]);
+        $times = array_map(fn ($record) => $record['timeUnixNano'] / 1e9, $records);
+        $sorted = $times;
+        sort($sorted);
+        $this->assertSame($sorted, $times, 'a record has the time of its event');
+        $this->assertGreaterThan($started, $times[0]);
+        $this->assertLessThan($ended, $times[3]);
+        $this->assertStringNotContainsString('Deprecated', self::$stack->log('consumer'));
+    }
+
+    public function testSilentTelemetryServerHoldsUpNothing(): void
+    {
+        self::$stack->sendTelemetryTo(self::$stack->silentAddress($socket));
+        $started = microtime(true);
+        $ids = [self::$stack->submit(''), self::$stack->submit('whisper=fail-quotes'), self::$stack->submit('')];
+        $processes = 0;
+        Stack::until(function () use ($ids, &$processes) {
+            $processes = max($processes, count(self::$stack->sendingPids()));
+            return !array_filter($ids, fn ($id) => !in_array(self::$stack->job($id)['status'], ['completed', 'failed'], true));
+        }, 60, 'the jobs');
+        $this->assertLessThan(6, microtime(true) - $started, 'one unanswered record takes 3 s');
+        $this->assertSame(1, $processes, 'one process sends telemetry at a time');
+
+        $started = microtime(true);
+        self::$stack->stop('consumer');
+        $this->assertLessThan(2, microtime(true) - $started, 'the consumer stops without waiting for an answer');
+    }
+
+    public function testTelemetryFailureIsLoggedOnce(): void
+    {
+        self::$stack->sendTelemetryTo(self::$stack->startReceiver(500));
+        $lines = fn () => array_values(preg_grep('/Telemetry/', explode("\n", self::$stack->log('consumer'))));
+        foreach ([1, 2] as $job) {
+            $id = self::$stack->submit('');
+            Stack::until(fn () => count(self::$stack->telemetry($id)) >= 4, 10, "the records of job {$job}");
+        }
+        Stack::until(fn () => count(self::$stack->sendingPids()) === 0, 5, 'the last process to end');
+        $this->assertCount(1, $lines());
+        $this->assertStringContainsString('cannot be sent', $lines()[0]);
+
+        self::$stack->receiverAnswers(200);
+        self::$stack->submit('');
+        Stack::until(fn () => count($lines()) > 1, 10, 'the recovery');
+        $this->assertStringContainsString('sent again, 8 records were lost', $lines()[1]);
+    }
+
+    public function testSendingTelemetryGivesNoNotices(): void
+    {
+        $batch = json_encode(['endpoint' => self::$stack->startReceiver(), 'resource' => [], 'records' => [['Record', 9, ['job.id' => 'quiet'], 1]]]);
+        $program = escapeshellarg(self::$stack->consumerProgram());
+        exec('echo ' . escapeshellarg($batch) . " | php {$program} --send-telemetry 2>&1", $output, $code);
+        $this->assertSame([0, []], [$code, $output]);
+        $this->assertCount(1, self::$stack->telemetry('quiet'));
+    }
+
+    public function testWaitingTelemetryIsLimited(): void
+    {
+        $url = self::$stack->startReceiver();
+        $program = var_export(self::$stack->consumerProgram(), true);
+        $output = self::$stack->php("
+            \$sender = new Pherb\\TelemetrySender({$program}, '{$url}', [], function (\$line) { echo \$line; });
+            for (\$i = 0; \$i < 1200; \$i++) \$sender->add('Record', 9, ['job.id' => 'many', 'number' => \$i]);
+            for (\$i = 0; \$i < 200; \$i++) { \$sender->tick(); usleep(50_000); }");
+        $numbers = array_map(fn ($record) => (int)$record['attributes']['number'], self::$stack->telemetry('many'));
+        $this->assertSame(range(200, 1199), $numbers, 'the oldest records are dropped');
+        $this->assertStringContainsString('200 records were lost', $output);
+    }
+
     public function testWhisperGetsLanguageTaskAndPrompt(): void
     {
         self::$stack->startApi();

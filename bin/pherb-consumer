@@ -22,6 +22,7 @@ use Pherb\JetStream;
 use Pherb\JobOptions;
 use Pherb\JobStore;
 use Pherb\PipelineDispatcher;
+use Pherb\TelemetrySender;
 use Pherb\TranscriptMerger;
 use Pherb\OutputFormatter;
 
@@ -74,7 +75,7 @@ class PherbConsumer
     private int $natsPort;
     private int $cleanupTtlDays;
     private ?IniConfig $settings;
-    private ?EnchiladaOTLP $otlp = null;
+    private ?TelemetrySender $telemetry = null;
 
     private int $recoveryInterval;
     private int $lastRecoveryTime = 0;
@@ -120,19 +121,16 @@ class PherbConsumer
         $otlpEndpoint = getenv('OTLP_ENDPOINT') ?: ($settings ? $settings->getString('otlp', 'endpoint', '') : '');
         $otlpEnv = getenv('OTLP_ENVIRONMENT') ?: ($settings ? $settings->getString('otlp', 'environment', 'production') : 'production');
         if (!empty($otlpEndpoint)) {
-            $this->otlp = new EnchiladaOTLP(
-                endpoint: $otlpEndpoint,
-                resource: [
+            $this->telemetry = new TelemetrySender(
+                __FILE__,
+                $otlpEndpoint,
+                [
                     'service.name' => 'pherb-consumer',
                     'service.namespace' => 'pherb',
                     'deployment.environment' => $otlpEnv,
                     'host.name' => gethostname() ?: 'unknown',
                 ],
-                scopeName: 'pherb.pipeline',
-                scopeVersion: '1.0.0',
-                batchSize: 1,
-                timeout: 3,
-                suppressErrors: true
+                $this->logDaemon(...)
             );
         }
     }
@@ -687,13 +685,11 @@ class PherbConsumer
     }
 
     /**
-     * Emit an OTLP log record (no-op if OTLP is not configured).
+     * Queue an OTLP log record (no-op if OTLP is not configured).
      */
     private function otlpEmit(string $body, int $severity = EnchiladaOTLP::SEVERITY_INFO, array $attributes = []): void
     {
-        if ($this->otlp !== null) {
-            $this->otlp->emit($body, $severity, $attributes);
-        }
+        $this->telemetry?->add($body, $severity, $attributes);
     }
 
     /**
@@ -854,6 +850,7 @@ class PherbConsumer
 
         $delay = 1;
         while ($this->daemonTick()) {
+            $this->telemetry?->tick();
             try {
                 if ($this->stream === null) {
                     $this->connect();
@@ -874,6 +871,7 @@ class PherbConsumer
         }
 
         $this->callbacks->stop();
+        $this->telemetry?->stop();
         $this->disconnect();
         $this->cleanupDaemon();
         return 0;
@@ -895,6 +893,9 @@ class PherbConsumer
 
 if (($argv[1] ?? '') === CallbackSender::ARGUMENT) {
     exit(CallbackSender::main());
+}
+if (($argv[1] ?? '') === TelemetrySender::ARGUMENT) {
+    exit(TelemetrySender::main());
 }
 
 /** @var IniConfig|null $SETTINGS */
