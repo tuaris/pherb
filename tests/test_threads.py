@@ -38,6 +38,22 @@ class ThreadLimit(unittest.TestCase):
         for script in ("pherb-diarize.py", "pherb-align.py"):
             self.assertEqual("limit None", self.limit(script), script)
 
+class Transcript(unittest.TestCase):
+    def run_align(self, folder, *arguments):
+        run = subprocess.run([sys.executable, os.path.join(EXAMPLES, "pherb-align.py"), os.path.join(folder, "a.wav"), os.path.join(folder, "j.align.json"), "1", *arguments],
+                             capture_output=True, text=True, timeout=30)
+        return run
+
+    def test_given_transcript_is_read_and_may_be_empty(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for name, content in (("a.wav", ""), ("said.json", '{"transcription": []}')):
+                with open(os.path.join(folder, name), "w") as f:
+                    f.write(content)
+            self.assertIn("j.whisper.json", self.run_align(folder).stderr)
+            self.assertEqual(0, self.run_align(folder, os.path.join(folder, "said.json")).returncode)
+            with open(os.path.join(folder, "j.align.json")) as f:
+                self.assertEqual({"words": []}, json.load(f))
+
 
 if __name__ == "__main__":
     unittest.main()

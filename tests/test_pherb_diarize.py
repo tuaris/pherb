@@ -4,7 +4,9 @@ Tests for examples/pherb-diarize.py.
 Run: python3 -m unittest discover -s tests
 """
 
+import contextlib
 import importlib.util
+import io
 import os
 import unittest
 from types import SimpleNamespace
@@ -50,6 +52,16 @@ class Step(unittest.TestCase):
         pipeline = FakePipeline({"threshold": 0.6})
         pd.set_step(pipeline, 0.25)
         self.assertEqual((2.5, {"threshold": 0.6}), (pipeline._segmentation.step, pipeline.values["clustering"]))
+
+class Progress(unittest.TestCase):
+    def test_progress_only_grows(self):
+        calls = [("segmentation", 0, 4), ("segmentation", 4, 4), ("segmentation", None, None), ("speaker_counting", None, None),
+                 ("embeddings", 0, 2), ("embeddings", 1, 2), ("embeddings", 2, 2), ("discrete_diarization", None, None)]
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            for step, completed, total in calls:
+                pd.report_progress(step, None, file={}, total=total, completed=completed)
+        self.assertEqual([0, 25, 25, 60, 95], [int(line.split("=")[1].strip(" %")) for line in output.getvalue().splitlines()])
 
 
 if __name__ == "__main__":

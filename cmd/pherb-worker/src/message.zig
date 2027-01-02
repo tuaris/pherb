@@ -2,6 +2,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const ProgressFormat = @import("process.zig").ProgressFormat;
 
 pub const Request = struct {
     job_id: []const u8,
@@ -9,6 +10,7 @@ pub const Request = struct {
     /// File the command writes, to be moved to `output_path` afterwards.
     post_rename: ?[]const u8,
     argv: []const []const u8,
+    progress: ?ProgressFormat = null,
 };
 
 pub const Parsed = union(enum) {
@@ -55,8 +57,35 @@ pub fn parseRequest(
         .output_path = output_path,
         .post_rename = getString(fields, "post_rename"),
         .argv = argv.items,
+        .progress = getProgress(fields),
     } };
 }
+
+/// A stage can run without its progress being known, so a mistake in it is no error.
+fn getProgress(fields: std.json.ObjectMap) ?ProgressFormat {
+    const value = fields.get("progress") orelse return null;
+    if (value != .object) return null;
+    const key = getString(value.object, "key") orelse return null;
+    const total = value.object.get("total") orelse return null;
+    if (total != .integer or total.integer <= 0) return null;
+    return .{ .key = key, .total = @intCast(total.integer) };
+}
+
+/// The number of the stage message that a request to stop is about.
+pub fn parseStop(arena: Allocator, data: []const u8) ?u64 {
+    const Stop = struct { stage_seq: u64 };
+    const stop = std.json.parseFromSliceLeaky(Stop, arena, data, .{
+        .ignore_unknown_fields = true,
+    }) catch return null;
+    return stop.stage_seq;
+}
+
+/// How far a stage is, in percent.
+pub const Progress = struct {
+    job_id: []const u8,
+    stage_seq: u64,
+    progress: u8,
+};
 
 fn getString(fields: std.json.ObjectMap, key: []const u8) ?[]const u8 {
     const value = fields.get(key) orelse return null;
@@ -67,7 +96,7 @@ fn getString(fields: std.json.ObjectMap, key: []const u8) ?[]const u8 {
 pub const Event = struct {
     job_id: []const u8,
     stage: []const u8,
-    status: enum { completed, failed },
+    status: enum { completed, failed, cancelled },
     output_path: ?[]const u8 = null,
     @"error": ?[]const u8 = null,
     /// Stream sequence of the stage message this event answers.
@@ -131,5 +160,29 @@ test "parseRequest separates failed jobs from unreadable messages" {
     }) |data| {
         const parsed = try parseRequest(a, &.{"cmd"}, data);
         try std.testing.expectEqualStrings("j", parsed.invalid.job_id);
+    }
+}
+
+test "parseRequest reads how to find the progress and ignores what it cannot use" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const start = "{\"job_id\":\"j\",\"output_path\":\"/o\",\"progress\":";
+    const good = try parseRequest(a, &.{"cmd"}, start ++ "{\"key\":\"t=\",\"total\":7}}");
+    try std.testing.expectEqualStrings("t=", good.request.progress.?.key);
+    try std.testing.expectEqual(7, good.request.progress.?.total);
+    inline for (.{ "7", "{}", "{\"key\":\"t=\",\"total\":0}", "{\"key\":7,\"total\":7}" }) |bad| {
+        const parsed = try parseRequest(a, &.{"cmd"}, start ++ bad ++ "}");
+        try std.testing.expectEqual(null, parsed.request.progress);
+    }
+}
+
+test "parseStop accepts only a message number" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expectEqual(12, parseStop(a, "{\"stage_seq\":12,\"x\":1}"));
+    for ([_][]const u8{ "", "12", "{}", "{\"stage_seq\":-1}", "{\"stage_seq\":\"x\"}" }) |data| {
+        try std.testing.expectEqual(null, parseStop(a, data));
     }
 }

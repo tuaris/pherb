@@ -45,28 +45,37 @@ final class JobLimits
             ?: ($settings ? $settings->getString('storage', 'models_path', self::DEFAULT_MODELS_PATH) : self::DEFAULT_MODELS_PATH);
     }
 
-    /** Why a job may not run, or null if it may. */
-    public function problem(mixed $audio, array $options, mixed $callbackUrl): ?string
+    /**
+     * Why a job may not run, or null if it may.
+     *
+     * @param array $inputs Files in the audio folder by input name
+     */
+    public function problem(array $inputs, array $options, mixed $callbackUrl): ?string
     {
-        return $this->audioProblem($audio)
-            ?? $this->modelsProblem($options['models_dir'] ?? null)
+        foreach ($inputs as $name => $file) {
+            $problem = $this->inputProblem($name, $file);
+            if ($problem !== null) {
+                return $problem;
+            }
+        }
+        return $this->modelsProblem($options['models_dir'] ?? null)
             ?? $this->deliveryProblem($options['delivery'] ?? null)
             ?? $this->callbackProblem($callbackUrl);
     }
 
-    private function audioProblem(mixed $audio): ?string
+    private function inputProblem(string $name, mixed $input): ?string
     {
-        $problem = 'Invalid audio: name a file in the audio folder';
-        if (!is_string($audio) || str_contains($audio, "\0")) {
+        $problem = "Invalid {$name}: name a file in the audio folder";
+        if (!is_string($input) || str_contains($input, "\0")) {
             return $problem;
         }
         $base = realpath($this->audioPath);
         if ($base === false) {
             return $problem;
         }
-        $file = realpath($this->audioPath . '/' . ltrim($audio, '/'));
+        $file = realpath($this->audioPath . '/' . ltrim($input, '/'));
         // A file that does not exist is reported as such elsewhere
-        $outside = $file === false ? self::climbs($audio) : !self::isInside($file, [$base]) || !is_file($file);
+        $outside = $file === false ? self::climbs($input) : !self::isInside($file, [$base]) || !is_file($file);
         return $outside ? $problem : null;
     }
 

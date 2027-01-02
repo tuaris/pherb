@@ -152,7 +152,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB"
+        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress"
     },
     "talk json": {
         "result": [
@@ -307,7 +307,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB"
+        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress"
     },
     "talk srt": {
         "result": [
@@ -324,7 +324,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/ggml-small.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 3 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --prompt Ann"
+        "whisper": "-m /models/whisper/ggml-small.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 3 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress --prompt Ann"
     },
     "talk vtt": {
         "result": [
@@ -341,7 +341,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/x/ggml-medium.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB -l de -tr"
+        "whisper": "-m /models/whisper/x/ggml-medium.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress -l de -tr"
     },
     "talk speakers": {
         "result": [
@@ -505,7 +505,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB",
+        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress",
         "pyannote": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.pyannote.json 6"
     },
     "talk speakers json": {
@@ -670,7 +670,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB",
+        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress",
         "pyannote": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.pyannote.json 6"
     },
     "talk speakers srt": {
@@ -692,7 +692,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/ggml-small.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 3 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --prompt Ann",
+        "whisper": "-m /models/whisper/ggml-small.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 3 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress --prompt Ann",
         "pyannote": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.pyannote.json 6"
     },
     "talk speakers vtt": {
@@ -713,7 +713,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/x/ggml-medium.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB -l de -tr",
+        "whisper": "-m /models/whisper/x/ggml-medium.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress -l de -tr",
         "pyannote": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.pyannote.json 6"
     },
     "talk aligned": {
@@ -869,7 +869,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB",
+        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress",
         "align": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.align.json 6 DIR/audio/outputs/JOB.whisper.json"
     },
     "talk aligned json": {
@@ -1025,7 +1025,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB",
+        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress",
         "align": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.align.json 6 DIR/audio/outputs/JOB.whisper.json"
     },
     "talk aligned srt": {
@@ -1043,7 +1043,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/ggml-small.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 3 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --prompt Ann",
+        "whisper": "-m /models/whisper/ggml-small.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 3 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress --prompt Ann",
         "align": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.align.json 6 DIR/audio/outputs/JOB.whisper.json"
     },
     "talk aligned vtt": {
@@ -1061,7 +1061,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB",
+        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress",
         "align": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.align.json 6 DIR/audio/outputs/JOB.whisper.json"
     },
     "talk speakers aligned": {
@@ -1242,7 +1242,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB",
+        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress",
         "pyannote": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.pyannote.json 6",
         "align": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.align.json 6 DIR/audio/outputs/JOB.whisper.json"
     },
@@ -1424,7 +1424,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB",
+        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress",
         "pyannote": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.pyannote.json 6",
         "align": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.align.json 6 DIR/audio/outputs/JOB.whisper.json"
     },
@@ -1455,7 +1455,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/ggml-small.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 3 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --prompt Ann",
+        "whisper": "-m /models/whisper/ggml-small.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 3 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress --prompt Ann",
         "pyannote": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.pyannote.json 6",
         "align": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.align.json 6 DIR/audio/outputs/JOB.whisper.json"
     },
@@ -1483,7 +1483,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB",
+        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress",
         "pyannote": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.pyannote.json 6",
         "align": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.align.json 6 DIR/audio/outputs/JOB.whisper.json"
     },
@@ -1541,7 +1541,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB"
+        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress"
     },
     "divided json": {
         "result": [
@@ -1597,7 +1597,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB"
+        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress"
     },
     "divided srt": {
         "result": [
@@ -1610,7 +1610,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/ggml-small.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 3 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --prompt Ann"
+        "whisper": "-m /models/whisper/ggml-small.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 3 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress --prompt Ann"
     },
     "divided vtt": {
         "result": [
@@ -1624,7 +1624,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/x/ggml-medium.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB -l de -tr"
+        "whisper": "-m /models/whisper/x/ggml-medium.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress -l de -tr"
     },
     "divided speakers": {
         "result": [
@@ -1689,7 +1689,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB",
+        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress",
         "pyannote": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.pyannote.json 6"
     },
     "divided speakers json": {
@@ -1755,7 +1755,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB",
+        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress",
         "pyannote": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.pyannote.json 6"
     },
     "divided speakers srt": {
@@ -1773,7 +1773,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/ggml-small.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 3 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --prompt Ann",
+        "whisper": "-m /models/whisper/ggml-small.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 3 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress --prompt Ann",
         "pyannote": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.pyannote.json 6"
     },
     "divided speakers vtt": {
@@ -1791,7 +1791,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/x/ggml-medium.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB -l de -tr",
+        "whisper": "-m /models/whisper/x/ggml-medium.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress -l de -tr",
         "pyannote": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.pyannote.json 6"
     },
     "divided aligned": {
@@ -1848,7 +1848,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB",
+        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress",
         "align": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.align.json 6 DIR/audio/outputs/JOB.whisper.json"
     },
     "divided aligned json": {
@@ -1905,7 +1905,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB",
+        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress",
         "align": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.align.json 6 DIR/audio/outputs/JOB.whisper.json"
     },
     "divided aligned srt": {
@@ -1919,7 +1919,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/ggml-small.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 3 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --prompt Ann",
+        "whisper": "-m /models/whisper/ggml-small.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 3 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress --prompt Ann",
         "align": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.align.json 6 DIR/audio/outputs/JOB.whisper.json"
     },
     "divided aligned vtt": {
@@ -1934,7 +1934,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB",
+        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress",
         "align": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.align.json 6 DIR/audio/outputs/JOB.whisper.json"
     },
     "divided speakers aligned": {
@@ -2000,7 +2000,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB",
+        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress",
         "pyannote": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.pyannote.json 6",
         "align": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.align.json 6 DIR/audio/outputs/JOB.whisper.json"
     },
@@ -2067,7 +2067,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB",
+        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress",
         "pyannote": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.pyannote.json 6",
         "align": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.align.json 6 DIR/audio/outputs/JOB.whisper.json"
     },
@@ -2086,7 +2086,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/ggml-small.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 3 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --prompt Ann",
+        "whisper": "-m /models/whisper/ggml-small.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 3 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress --prompt Ann",
         "pyannote": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.pyannote.json 6",
         "align": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.align.json 6 DIR/audio/outputs/JOB.whisper.json"
     },
@@ -2105,7 +2105,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB",
+        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress",
         "pyannote": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.pyannote.json 6",
         "align": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.align.json 6 DIR/audio/outputs/JOB.whisper.json"
     },
@@ -2124,7 +2124,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB"
+        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress"
     },
     "silent json": {
         "result": [
@@ -2141,7 +2141,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB"
+        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress"
     },
     "silent srt": {
         "result": [
@@ -2151,7 +2151,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/ggml-small.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 3 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --prompt Ann"
+        "whisper": "-m /models/whisper/ggml-small.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 3 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress --prompt Ann"
     },
     "silent vtt": {
         "result": [
@@ -2162,7 +2162,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/x/ggml-medium.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB -l de -tr"
+        "whisper": "-m /models/whisper/x/ggml-medium.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress -l de -tr"
     },
     "silent speakers": {
         "result": [
@@ -2179,7 +2179,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB",
+        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress",
         "pyannote": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.pyannote.json 6"
     },
     "silent speakers json": {
@@ -2197,7 +2197,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB",
+        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress",
         "pyannote": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.pyannote.json 6"
     },
     "silent speakers srt": {
@@ -2208,7 +2208,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/ggml-small.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 3 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --prompt Ann",
+        "whisper": "-m /models/whisper/ggml-small.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 3 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress --prompt Ann",
         "pyannote": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.pyannote.json 6"
     },
     "silent speakers vtt": {
@@ -2220,7 +2220,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/x/ggml-medium.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB -l de -tr",
+        "whisper": "-m /models/whisper/x/ggml-medium.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress -l de -tr",
         "pyannote": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.pyannote.json 6"
     },
     "silent aligned": {
@@ -2238,7 +2238,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB",
+        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress",
         "align": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.align.json 6 DIR/audio/outputs/JOB.whisper.json"
     },
     "silent aligned json": {
@@ -2256,7 +2256,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB",
+        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress",
         "align": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.align.json 6 DIR/audio/outputs/JOB.whisper.json"
     },
     "silent aligned srt": {
@@ -2267,7 +2267,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/ggml-small.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 3 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --prompt Ann",
+        "whisper": "-m /models/whisper/ggml-small.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 3 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress --prompt Ann",
         "align": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.align.json 6 DIR/audio/outputs/JOB.whisper.json"
     },
     "silent aligned vtt": {
@@ -2279,7 +2279,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB",
+        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress",
         "align": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.align.json 6 DIR/audio/outputs/JOB.whisper.json"
     },
     "silent speakers aligned": {
@@ -2297,7 +2297,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB",
+        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress",
         "pyannote": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.pyannote.json 6",
         "align": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.align.json 6 DIR/audio/outputs/JOB.whisper.json"
     },
@@ -2316,7 +2316,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB",
+        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress",
         "pyannote": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.pyannote.json 6",
         "align": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.align.json 6 DIR/audio/outputs/JOB.whisper.json"
     },
@@ -2328,7 +2328,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/ggml-small.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 3 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --prompt Ann",
+        "whisper": "-m /models/whisper/ggml-small.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 3 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress --prompt Ann",
         "pyannote": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.pyannote.json 6",
         "align": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.align.json 6 DIR/audio/outputs/JOB.whisper.json"
     },
@@ -2341,7 +2341,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB",
+        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress",
         "pyannote": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.pyannote.json 6",
         "align": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.align.json 6 DIR/audio/outputs/JOB.whisper.json"
     },
@@ -2385,7 +2385,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB"
+        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress"
     },
     "segments json": {
         "result": [
@@ -2427,7 +2427,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB"
+        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress"
     },
     "segments srt": {
         "result": [
@@ -2440,7 +2440,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/ggml-small.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 3 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --prompt Ann"
+        "whisper": "-m /models/whisper/ggml-small.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 3 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress --prompt Ann"
     },
     "segments vtt": {
         "result": [
@@ -2454,7 +2454,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/x/ggml-medium.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB -l de -tr"
+        "whisper": "-m /models/whisper/x/ggml-medium.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress -l de -tr"
     },
     "segments speakers": {
         "result": [
@@ -2496,7 +2496,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB",
+        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress",
         "pyannote": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.pyannote.json 6"
     },
     "segments speakers json": {
@@ -2539,7 +2539,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB",
+        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress",
         "pyannote": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.pyannote.json 6"
     },
     "segments speakers srt": {
@@ -2553,7 +2553,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/ggml-small.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 3 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --prompt Ann",
+        "whisper": "-m /models/whisper/ggml-small.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 3 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress --prompt Ann",
         "pyannote": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.pyannote.json 6"
     },
     "segments speakers vtt": {
@@ -2568,7 +2568,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/x/ggml-medium.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB -l de -tr",
+        "whisper": "-m /models/whisper/x/ggml-medium.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress -l de -tr",
         "pyannote": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.pyannote.json 6"
     },
     "segments aligned": {
@@ -2611,7 +2611,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB",
+        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress",
         "align": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.align.json 6 DIR/audio/outputs/JOB.whisper.json"
     },
     "segments aligned json": {
@@ -2654,7 +2654,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB",
+        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress",
         "align": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.align.json 6 DIR/audio/outputs/JOB.whisper.json"
     },
     "segments aligned srt": {
@@ -2668,7 +2668,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/ggml-small.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 3 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --prompt Ann",
+        "whisper": "-m /models/whisper/ggml-small.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 3 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress --prompt Ann",
         "align": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.align.json 6 DIR/audio/outputs/JOB.whisper.json"
     },
     "segments aligned vtt": {
@@ -2683,7 +2683,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB",
+        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress",
         "align": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.align.json 6 DIR/audio/outputs/JOB.whisper.json"
     },
     "segments speakers aligned": {
@@ -2726,7 +2726,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB",
+        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress",
         "pyannote": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.pyannote.json 6",
         "align": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.align.json 6 DIR/audio/outputs/JOB.whisper.json"
     },
@@ -2770,7 +2770,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB",
+        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress",
         "pyannote": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.pyannote.json 6",
         "align": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.align.json 6 DIR/audio/outputs/JOB.whisper.json"
     },
@@ -2785,7 +2785,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/ggml-small.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 3 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --prompt Ann",
+        "whisper": "-m /models/whisper/ggml-small.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 3 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress --prompt Ann",
         "pyannote": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.pyannote.json 6",
         "align": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.align.json 6 DIR/audio/outputs/JOB.whisper.json"
     },
@@ -2801,7 +2801,7 @@
             ]
         ],
         "convert": "-hide_banner -y -i DIR/audio/JOB.txt -ar 16000 -ac 1 DIR/audio/outputs/JOB.convert.wav",
-        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB",
+        "whisper": "-m /models/whisper/ggml-medium.en.bin -f DIR/audio/outputs/JOB.convert.wav -t 6 --output-json-full -of DIR/audio/outputs/.tmp_whisper_JOB --print-progress",
         "pyannote": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.pyannote.json 6",
         "align": "DIR/audio/outputs/JOB.convert.wav DIR/audio/outputs/JOB.align.json 6 DIR/audio/outputs/JOB.whisper.json"
     }

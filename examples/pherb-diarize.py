@@ -1,16 +1,18 @@
 #!/usr/local/bin/python3
 """
-pherb-diarize.py — Speaker diarization wrapper for pherb-worker
+pherb-diarize.py: speaker diarization wrapper for pherb-worker
 
 Uses pyannote.audio 3.x Pipeline API to perform speaker diarization.
 Writes JSON output in the format expected by the Pherb consumer.
 
 Usage: pherb-diarize.py <audio_path> <output_path> [threads]
 
+The progress in percent is printed for pherb-worker.
+
 Environment variables (optional):
-    HF_TOKEN          — HuggingFace auth token (for gated models)
-    PYANNOTE_MODEL    — model name (default: pyannote/speaker-diarization-3.1)
-    PYANNOTE_STEP     — distance between the windows pyannote looks at, as a part of their length
+    HF_TOKEN          HuggingFace auth token (for gated models)
+    PYANNOTE_MODEL    model name (default: pyannote/speaker-diarization-3.1)
+    PYANNOTE_STEP     distance between the windows pyannote looks at, as a part of their length
                         (default: 0.25, or 0.1 for recordings under 2 minutes). 0.1 is pyannote's
                         own, and takes 2.5 times longer.
 """
@@ -46,6 +48,13 @@ def set_step(pipeline, step):
         pipeline.instantiate(parameters)
 
 
+def report_progress(step, _, file=None, total=None, completed=None):
+    """pyannote calls this. Finding out who a voice belongs to takes most of the time."""
+    first, share = {"segmentation": (0, 25), "embeddings": (25, 70)}.get(step, (0, 0))
+    if share and total:
+        print(f"progress = {int(first + share * completed / total)}%", flush=True)
+
+
 def main():
     if len(sys.argv) < 3:
         print("Usage: pherb-diarize.py <audio_path> <output_path> [threads]", file=sys.stderr)
@@ -69,7 +78,7 @@ def main():
 
     set_step(pipeline, float(os.environ.get("PYANNOTE_STEP") or choose_step(Audio().get_duration(audio_path))))
 
-    result = pipeline(audio_path)
+    result = pipeline(audio_path, hook=report_progress)
 
     # pyannote 4.x returns DiarizeOutput dataclass; 3.x returns Annotation directly
     if hasattr(result, 'speaker_diarization'):

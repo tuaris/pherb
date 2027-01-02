@@ -2,7 +2,7 @@
 namespace Pherb;
 
 /**
- * OutputFormatter — Converts merged transcript segments to various output formats.
+ * OutputFormatter: Converts merged transcript segments to various output formats.
  */
 class OutputFormatter
 {
@@ -39,8 +39,8 @@ class OutputFormatter
         $index = 1;
 
         foreach ($segments as $seg) {
-            $start = $this->formatSrtTime($seg['start']);
-            $end = $this->formatSrtTime($seg['end']);
+            $start = self::time(self::milliseconds($seg['start']), ',');
+            $end = self::time(self::milliseconds($seg['end']), ',');
             $speaker = $seg['speaker'] ?? 'UNKNOWN';
             $text = $seg['text'] ?? '';
 
@@ -62,8 +62,8 @@ class OutputFormatter
         $lines = ['WEBVTT', ''];
 
         foreach ($segments as $seg) {
-            $start = $this->formatVttTime($seg['start']);
-            $end = $this->formatVttTime($seg['end']);
+            $start = self::time(self::milliseconds($seg['start']), '.');
+            $end = self::time(self::milliseconds($seg['end']), '.');
             $speaker = $seg['speaker'] ?? 'UNKNOWN';
             $text = $seg['text'] ?? '';
 
@@ -76,28 +76,15 @@ class OutputFormatter
     }
 
     /**
-     * Format seconds as SRT timestamp (HH:MM:SS,mmm).
+     * Write a time as HH:MM:SS with milliseconds, which follow a comma in SRT and a point in WebVTT.
      */
-    private function formatSrtTime(float $seconds): string
+    public static function time(int $ms, string $separator): string
     {
-        $hours = floor($seconds / 3600);
-        $minutes = floor(($seconds % 3600) / 60);
-        $secs = floor($seconds % 60);
-        $millis = round(($seconds - floor($seconds)) * 1000);
-
-        return sprintf('%02d:%02d:%02d,%03d', $hours, $minutes, $secs, $millis);
+        return sprintf('%02d:%02d:%02d%s%03d', intdiv($ms, 3600000), intdiv($ms, 60000) % 60, intdiv($ms, 1000) % 60, $separator, $ms % 1000);
     }
 
-    /**
-     * Format seconds as VTT timestamp (HH:MM:SS.mmm).
-     */
-    private function formatVttTime(float $seconds): string
+    private static function milliseconds(float $seconds): int
     {
-        $hours = floor($seconds / 3600);
-        $minutes = floor(($seconds % 3600) / 60);
-        $secs = floor($seconds % 60);
-        $millis = round(($seconds - floor($seconds)) * 1000);
-
-        return sprintf('%02d:%02d:%02d.%03d', $hours, $minutes, $secs, $millis);
+        return (int)round($seconds * 1000);
     }
 }

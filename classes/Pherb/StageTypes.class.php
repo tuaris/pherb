@@ -26,10 +26,18 @@ final class StageTypes
             'out' => ['result' => 'result'], 'here' => true, 'once' => true,
         ],
         'deliver' => ['in' => ['result' => 'result'], 'out' => []],
+        'captions' => [
+            'in' => ['transcript' => 'transcript'], 'optional' => ['words' => 'words'],
+            'out' => ['srt' => 'subtitles', 'vtt' => 'subtitles', 'ass' => 'styled captions'], 'here' => true,
+        ],
+        'burn' => ['in' => ['video' => 'video', 'captions' => 'styled captions', 'audio' => 'sound'], 'out' => ['mp4' => 'video'], 'heavy' => true],
     ];
 
+    /** Bytes per second of the sound that "convert" writes */
+    private const SOUND_BYTES_PER_SECOND = 32000;
+
     private const MEDIA_TYPES = [
-        'json' => 'application/json', 'srt' => 'application/x-subrip', 'vtt' => 'text/vtt', 'wav' => 'audio/wav',
+        'json' => 'application/json', 'srt' => 'application/x-subrip', 'vtt' => 'text/vtt', 'wav' => 'audio/wav', 'mp4' => 'video/mp4', 'ass' => 'text/x-ssa',
     ];
 
     public static function get(string $type): ?array
@@ -54,8 +62,26 @@ final class StageTypes
         return self::MEDIA_TYPES[pathinfo($path, PATHINFO_EXTENSION)] ?? 'application/octet-stream';
     }
 
+    /** Why a job of a pipeline cannot have these options, or null if it can. */
+    public static function optionsProblem(Pipeline $pipeline, array $options): ?string
+    {
+        if (!$pipeline->uses('captions')) {
+            return JobOptions::problem($options);
+        }
+        $known = ['model', 'models_dir', 'language', 'prompt', 'threads', ...array_keys(Captions::OPTIONS)];
+        foreach (array_keys($options) as $option) {
+            if (!in_array($option, $known, true)) {
+                return "Invalid option '{$option}': the pipeline '{$pipeline->name}' does not have it";
+            }
+        }
+        return JobOptions::problem(['align' => true] + $options) ?? Captions::problem($options);
+    }
+
     /**
      * The message that makes a worker run a stage.
+     *
+     * "progress" tells the worker how to read the progress from what the program prints: the number
+     * after "key", of which "total" means that it is done.
      *
      * @param array $in  Paths of the inputs by name
      * @param array $out Paths of the outputs by name
@@ -71,14 +97,27 @@ final class StageTypes
                 $model = rtrim($options['models_dir'] ?? $modelsPath, '/') . '/ggml-' . ($options['model'] ?? JobOptions::DEFAULT_MODEL) . '.bin';
                 return ['output_path' => $out['json'], 'post_rename' => "{$partial}.json", 'args' => [
                     '-m', $model, '-f', $in['audio'], '-t', (string)$threads, '--output-json-full', '-of', $partial,
-                    ...JobOptions::whisperArguments($options),
-                ]];
+                    '--print-progress', ...JobOptions::whisperArguments($options),
+                ], 'progress' => ['key' => 'progress =', 'total' => 100]];
             case 'pyannote':
-                return ['output_path' => $out['json'], 'args' => [$in['audio'], $out['json'], (string)$threads]];
+                return ['output_path' => $out['json'], 'args' => [$in['audio'], $out['json'], (string)$threads],
+                    'progress' => ['key' => 'progress =', 'total' => 100]];
             case 'align':
-                return ['output_path' => $out['json'], 'args' => [$in['audio'], $out['json'], (string)$threads, $in['transcript']]];
+                return ['output_path' => $out['json'], 'args' => [$in['audio'], $out['json'], (string)$threads, $in['transcript']],
+                    'progress' => ['key' => 'progress =', 'total' => 100]];
             case 'deliver':
                 return ['output_path' => $in['result'], 'args' => [$in['result'], json_encode($options['delivery'])]];
+            case 'burn':
+                $partial = self::partialPath($out['mp4']);
+                $seconds = (int)@filesize($in['audio']) / self::SOUND_BYTES_PER_SECOND;
+                return ['output_path' => $out['mp4'], 'post_rename' => $partial, 'args' => [
+                    '-hide_banner', '-loglevel', 'error', '-nostats', '-progress', 'pipe:1', '-y', '-i', $in['video'],
+                    '-map', '0:v:0', '-map', '0:a:0',
+                    // H.264 with the usual colors needs an even width and height
+                    '-vf', "subtitles=filename='" . strtr($in['captions'], ['\\' => '\\\\', ':' => '\:', "'" => "'\\\\\\''"]) . "',pad=ceil(iw/2)*2:ceil(ih/2)*2",
+                    '-c:v', 'libx264', '-preset', 'medium', '-crf', '20', '-pix_fmt', 'yuv420p', '-threads', (string)$threads,
+                    '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', $partial,
+                ], 'progress' => ['key' => 'out_time_us=', 'total' => max(1, (int)($seconds * 1e6))]];
         }
         throw new \LogicException("No worker runs the type {$type}");
     }
@@ -95,6 +134,7 @@ final class StageTypes
     {
         return match ($type) {
             'transcript' => self::writeTranscript($job, $in, $out['result']),
+            'captions' => self::writeCaptions($job, $in, $out),
             default => throw new \LogicException("The type {$type} needs a worker"),
         };
     }
@@ -126,6 +166,15 @@ final class StageTypes
             'job.segments' => count($segments),
             'job.duration_seconds' => $duration,
         ];
+    }
+
+    private static function writeCaptions(array $job, array $in, array $out): array
+    {
+        $captions = Captions::fromTranscript(Transcript::read($in['transcript'], $in['words'] ?? null), $job['options'] ?? []);
+        self::write($out['srt'], $captions->toSrt());
+        self::write($out['vtt'], $captions->toVtt());
+        self::write($out['ass'], $captions->toAss());
+        return ['job.model' => $job['options']['model'] ?? JobOptions::DEFAULT_MODEL];
     }
 
     /** Write a file so that it is never seen incomplete. */

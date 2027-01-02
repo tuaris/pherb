@@ -5,10 +5,11 @@ pherb-align.py: forced word-level alignment wrapper for pherb-worker
 Uses torchaudio's forced alignment utilities (wav2vec2-based) to produce
 precise word-level timestamps from a transcript and audio file.
 
-Usage: pherb-align.py <audio_path> <output_path> [threads]
+Usage: pherb-align.py <audio_path> <output_path> [threads] [transcript_path]
 
-The transcript is read from the whisper output file at the same directory
-level as output_path, keyed by job_id (derived from output_path filename).
+The transcript is the JSON output of whisper. Without transcript_path it is
+<job_id>.whisper.json next to output_path, whose name starts with the job ID.
+The progress in percent is printed for pherb-worker.
 
 Output: {"words": [{"word", "start", "end"}, ...]} with exactly one entry per
 whisper token, in order. The consumer pairs entries with tokens by position.
@@ -186,6 +187,10 @@ def place_unspoken(times):
     return placed
 
 
+def report_progress(percent):
+    print(f"progress = {int(percent)}%", flush=True)
+
+
 def model_windows(samples):
     """Yield (start, stop, skip, keep): the samples to feed and frames to use."""
     total = (samples - FIELD) // STRIDE + 1
@@ -206,6 +211,7 @@ def compute_logits(model, waveform):
     for start, stop, skip, keep in model_windows(waveform.shape[1]):
         logits, _ = model(waveform[:, start:stop])
         parts.append(logits[0, skip:skip + keep].cpu())
+        report_progress(90 * stop / waveform.shape[1])
     return torch.cat(parts)
 
 
@@ -291,9 +297,15 @@ def limit_threads(count):
     os.environ["OMP_NUM_THREADS"] = str(int(count))
 
 
+def write_words(path, words):
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(path, "w") as f:
+        json.dump({"words": words}, f)
+
+
 def main():
     if len(sys.argv) < 3:
-        print("Usage: pherb-align.py <audio_path> <output_path> [threads]", file=sys.stderr)
+        print("Usage: pherb-align.py <audio_path> <output_path> [threads] [transcript_path]", file=sys.stderr)
         sys.exit(1)
 
     audio_path = sys.argv[1]
@@ -305,10 +317,9 @@ def main():
         print(f"Audio file not found: {audio_path}", file=sys.stderr)
         sys.exit(1)
 
-    # The whisper output path is derived from output_path
     output_dir = os.path.dirname(output_path)
     job_id = os.path.basename(output_path).split(".")[0]
-    whisper_path = os.path.join(output_dir, f"{job_id}.whisper.json")
+    whisper_path = sys.argv[4] if len(sys.argv) > 4 else os.path.join(output_dir, f"{job_id}.whisper.json")
 
     if not os.path.exists(whisper_path):
         print(f"Whisper output not found: {whisper_path}", file=sys.stderr)
@@ -318,8 +329,9 @@ def main():
         tokens = read_tokens(json.load(f))
 
     if not tokens:
-        print("No words found in whisper output", file=sys.stderr)
-        sys.exit(1)
+        write_words(output_path, [])
+        print("Nothing is said in this recording")
+        return
 
     import torch
     import torchaudio
@@ -344,10 +356,7 @@ def main():
             word["end"] = round(span[1] / FRAMES_PER_SECOND, 3)
         words_out.append(word)
 
-    os.makedirs(output_dir or ".", exist_ok=True)
-    with open(output_path, "w") as f:
-        json.dump({"words": words_out}, f)
-
+    write_words(output_path, words_out)
     aligned = sum(1 for t in times if t)
     print(f"Alignment complete: {aligned} of {len(words_out)} words timed, written to {output_path}")
 

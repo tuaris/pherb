@@ -11,7 +11,7 @@ final class Stack
 {
     public const ACK_WAIT_S = 3;
     public const TIME_LIMIT_S = 8;
-    public const STAGES = ['convert', 'whisper', 'pyannote', 'align', 'deliver'];
+    public const STAGES = ['convert', 'whisper', 'pyannote', 'align', 'deliver', 'burn'];
 
     /** USE_PHP of www/pherb-consumer and www/pherb-api, without json, which is always there */
     private const CONSUMER_EXTENSIONS = ['curl', 'pcntl', 'pdo', 'pdo_mysql', 'posix'];
@@ -138,9 +138,9 @@ final class Stack
     }
 
     /** Send a POST request to the API and return the decoded answer. */
-    public function post(string $path, array $body): array
+    public function post(string $path, array $body, string $header = ''): array
     {
-        $options = ['method' => 'POST', 'header' => 'Content-Type: application/json', 'content' => json_encode($body), 'ignore_errors' => true];
+        $options = ['method' => 'POST', 'header' => "Content-Type: application/json\r\n{$header}", 'content' => json_encode($body), 'ignore_errors' => true];
         $answer = file_get_contents("http://127.0.0.1:{$this->apiPort}/api/v1{$path}", false, stream_context_create(['http' => $options]));
         return json_decode($answer, true) ?? throw new RuntimeException("API: {$answer}");
     }
@@ -367,7 +367,7 @@ final class Stack
     /** The arguments the whisper stage of a job got after the ones every job has. */
     public function whisperOptions(string $id): array
     {
-        return array_slice(file("{$this->dir}/{$id}.runs.whisper", FILE_IGNORE_NEW_LINES), 9);
+        return array_slice(file("{$this->dir}/{$id}.runs.whisper", FILE_IGNORE_NEW_LINES), 10);
     }
 
     public function nats(string ...$args): string

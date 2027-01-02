@@ -26,9 +26,12 @@ pub const std_options: std.Options = .{
 
 const log = std.log.scoped(.pherb_worker);
 
-pub const version = "0.8.2";
+pub const version = "0.9.0";
 
 const subject_completed = "pherb.pipeline.completed";
+/// These two are not stored. pherb-consumer repeats a request to stop until the stage has ended.
+const subject_stop = "pherb.control.stop";
+const subject_progress = "pherb.control.progress";
 const config_path_default = "/usr/local/etc/pherb/worker.conf";
 
 const connect_attempts_max = 24;
@@ -38,8 +41,14 @@ const subscribe_retry = zio.Duration.fromSeconds(5);
 /// A request the server forgot, for example in a restart, is given up after twice this time.
 const fetch_expires_ms = 10_000;
 const fetch_retry = zio.Duration.fromSeconds(1);
+/// The library needs a limit for a wait. Nothing happens when it passes.
+const stop_wait_ms = std.time.ms_per_hour;
+/// At most one report about the progress of a stage in this time.
+const progress_interval = zio.Duration.fromSeconds(2);
 const publish_attempts_max = 24;
 const publish_retry = zio.Duration.fromSeconds(5);
+
+extern "c" fn setproctitle(format: [*:0]const u8, ...) void;
 
 var debug_allocator: std.heap.DebugAllocator(.{}) = .init;
 
@@ -65,6 +74,9 @@ pub fn main() !void {
         config.subject, config.command[0], config.consumer,
     });
 
+    // Tells the workers of one host apart in ps and top.
+    setproctitle("%s", (try arena.dupeZ(u8, config.stageName())).ptr);
+
     const runtime = try zio.Runtime.init(gpa, .{});
     defer runtime.deinit();
 
@@ -79,10 +91,15 @@ pub fn main() !void {
     var worker: Worker = .{
         .gpa = gpa,
         .config = &config,
+        .connection = &connection,
         .js = &js,
         .subscription = try waitForSubscription(&js, &config),
     };
     defer worker.subscription.deinit();
+    const stops = try connection.subscribeSync(subject_stop);
+    defer stops.deinit();
+    var stop_listener = try zio.spawn(Worker.listenForStops, .{ &worker, stops });
+    defer stop_listener.cancel();
     log.info("pull consumer ready, waiting for jobs...", .{});
     try worker.serve();
     try connection.flush();
@@ -169,7 +186,13 @@ const Worker = struct {
     gpa: Allocator,
     config: *const Config,
     js: *const nats.JetStream,
+    connection: *nats.Connection,
     subscription: *nats.PullSubscription,
+    /// The stage that runs now. Only the event loop thread uses this and `stopped`.
+    current: ?struct { sequence: u64, control: *process.Control } = null,
+    /// The last requests to stop. One can arrive shortly before the stage it is about.
+    stopped: [16]u64 = @splat(0),
+    stopped_next: usize = 0,
 
     const Disposition = enum { done, unreadable, retry, stop };
 
@@ -211,6 +234,32 @@ const Worker = struct {
         log.info("pull consumer ready again", .{});
     }
 
+    fn listenForStops(self: *Worker, requests: *nats.Subscription) void {
+        while (true) {
+            const msg = requests.nextMsg(stop_wait_ms) catch |err| switch (err) {
+                // A closed connection reports the same, and at once.
+                error.Timeout => if (self.connection.getStatus() == .closed) return else continue,
+                error.Canceled => return,
+            };
+            defer msg.deinit();
+            self.handleStop(msg.data);
+        }
+    }
+
+    /// End the stage that a request is about, if it runs here or comes next.
+    fn handleStop(self: *Worker, data: []const u8) void {
+        var buffer: [1024]u8 = undefined;
+        var fixed: std.heap.FixedBufferAllocator = .init(&buffer);
+        const sequence = message.parseStop(fixed.allocator(), data) orelse {
+            return log.warn("ignoring an unreadable request to stop", .{});
+        };
+        self.stopped[self.stopped_next] = sequence;
+        self.stopped_next = (self.stopped_next + 1) % self.stopped.len;
+        if (self.current) |current| {
+            if (current.sequence == sequence) current.control.cancel();
+        }
+    }
+
     fn handle(self: *Worker, stage_message: *nats.JetStreamMessage) !Disposition {
         // An existing consumer keeps the ack_wait it was created with.
         const ack_wait_ns = self.subscription.consumer_info.value.config.ack_wait;
@@ -229,10 +278,16 @@ const Worker = struct {
                 return .unreadable;
             },
             .invalid => |invalid| self.failure(invalid.job_id, invalid.reason),
-            .request => |request| try self.runStage(arena, &request) orelse return .stop,
+            .request => |request| try self.runStage(
+                arena,
+                &request,
+                stage_message.metadata.sequence.stream,
+            ) orelse return .stop,
         };
         event.stage_seq = stage_message.metadata.sequence.stream;
-        if (event.@"error") |reason| {
+        if (event.status == .cancelled) {
+            log.info("[{s}] {s} cancelled", .{ event.job_id, event.stage });
+        } else if (event.@"error") |reason| {
             log.err("[{s}] {s} failed: {s}", .{ event.job_id, event.stage, reason });
         } else {
             const output_path = event.output_path.?;
@@ -242,11 +297,27 @@ const Worker = struct {
     }
 
     /// Run the command and return the event to report, or null when the worker must stop.
-    fn runStage(self: *Worker, arena: Allocator, request: *const message.Request) !?message.Event {
+    fn runStage(
+        self: *Worker,
+        arena: Allocator,
+        request: *const message.Request,
+        sequence: u64,
+    ) !?message.Event {
         const id = request.job_id;
         log.info("[{s}] {s}: → {s}", .{ id, self.config.stageName(), request.output_path });
         const time_limit_ms = @as(u64, self.config.time_limit_s) * std.time.ms_per_s;
-        const arguments = .{ self.gpa, request.argv, time_limit_ms };
+        const options: process.Options = .{
+            .time_limit_ms = time_limit_ms,
+            .progress = request.progress,
+        };
+        var control: process.Control = try .init();
+        defer control.deinit();
+        self.current = .{ .sequence = sequence, .control = &control };
+        defer self.current = null;
+        if (std.mem.indexOfScalar(u64, &self.stopped, sequence) != null) control.cancel();
+        var reports = try zio.spawn(reportProgress, .{ self, id, sequence, &control });
+        defer reports.cancel();
+        const arguments = .{ self.gpa, request.argv, options, &control };
         var supervised = try zio.spawnBlocking(process.run, arguments);
         const result = supervised.join() catch |err| {
             const text = "cannot run {s}: {t}";
@@ -256,6 +327,11 @@ const Worker = struct {
             .interrupted => {
                 log.warn("[{s}] stopping, the stage will be run again", .{id});
                 return null;
+            },
+            .canceled => return .{
+                .job_id = id,
+                .stage = self.config.stageName(),
+                .status = .cancelled,
             },
             .timed_out => return self.failure(id, try std.fmt.allocPrint(
                 arena,
@@ -280,6 +356,33 @@ const Worker = struct {
             .status = .completed,
             .output_path = request.output_path,
         };
+    }
+
+    /// Tell how far the stage is whenever that has changed, until canceled.
+    fn reportProgress(
+        self: *Worker,
+        id: []const u8,
+        sequence: u64,
+        control: *const process.Control,
+    ) void {
+        var reported: u8 = 0;
+        while (true) {
+            zio.sleep(progress_interval) catch return;
+            const percent = control.percent.load(.monotonic);
+            if (percent == reported) continue;
+            reported = percent;
+            self.sendProgress(.{
+                .job_id = id,
+                .stage_seq = sequence,
+                .progress = percent,
+            }) catch |err| log.warn("cannot report the progress: {}", .{err});
+        }
+    }
+
+    fn sendProgress(self: *Worker, progress: message.Progress) !void {
+        const body = try std.json.Stringify.valueAlloc(self.gpa, progress, .{});
+        defer self.gpa.free(body);
+        try self.connection.publish(subject_progress, body);
     }
 
     fn failure(self: *const Worker, job_id: []const u8, reason: []const u8) message.Event {

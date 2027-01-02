@@ -3,19 +3,24 @@
  * Pherb REST API Entry Point
  * Enchilada Framework 3.0
  *
- * Endpoints:
- *   POST /api/v1/jobs        — Submit a transcription job
- *   GET  /api/v1/jobs/{id}   — Get job status
- *   GET  /api/v1/jobs        — List recent jobs
- *   GET  /api/v1/health      — Health check
+ * Endpoints, all below /api/v1 and described in doc/openapi.yaml:
+ *   POST /jobs                 Submit a job
+ *   GET  /jobs, /jobs/{id}     List recent jobs, or get the status of one
+ *   POST /jobs/{id}/retry      Continue a failed job
+ *   POST /jobs/{id}/cancel     Stop a job
+ *   GET  /jobs/{id}/artifacts  List the results of a job
+ *   GET  /pipelines            List what jobs can do
+ *   GET  /health, /metrics     State of the service
  */
 
 require_once __DIR__ . '/../system/bootstrap.inc.php';
 
 use Enchilada\Config\IniConfig;
 use Pherb\JobLimits;
-use Pherb\JobOptions;
 use Pherb\JobStore;
+use Pherb\Pipeline;
+use Pherb\StageStore;
+use Pherb\StageTypes;
 
 // --- Composition Root ---
 
@@ -24,6 +29,8 @@ global $SETTINGS;
 
 $pdo = pherb_create_mariadb($SETTINGS);
 $jobStore = new JobStore($pdo);
+$stages = new StageStore($pdo);
+$pipelines = Pipeline::loadAll(APPLICATION_ROOT . 'pipelines');
 
 // NATS connection info for publishing
 $natsHost = getenv('NATS_HOST') ?: ($SETTINGS ? $SETTINGS->getString('nats', 'host', '127.0.0.1') : '127.0.0.1');
@@ -32,12 +39,30 @@ $natsPort = getenv('NATS_PORT') ?: ($SETTINGS ? $SETTINGS->getInt('nats', 'port'
 // Audio storage base path
 $audioBasePath = getenv('PHERB_AUDIO_PATH') ?: ($SETTINGS ? $SETTINGS->getString('storage', 'audio_path', '/data/audio') : '/data/audio');
 
+$outputPath = getenv('PHERB_OUTPUT_PATH') ?: ($SETTINGS ? $SETTINGS->getString('storage', 'output_path', '/data/audio/outputs') : '/data/audio/outputs');
+
 $limits = JobLimits::fromSettings($audioBasePath, $SETTINGS);
+
+/** Bytes that a job with a video must leave free */
+const PHERB_DISK_RESERVE = 2 ** 30;
 
 // --- API Router ---
 
 $api = new \EnchiladaREST\EnchiladaREST('/api/v1');
-$api->enableCors(['origins' => '*']);
+
+// Browsers name the website that a request comes from. Without this check, any website could start and
+// stop jobs through the browser of somebody inside the network, even if it cannot read the answer.
+$websites = getenv('PHERB_API_WEBSITES') ?: ($SETTINGS ? $SETTINGS->getString('api', 'websites', '') : '');
+$websites = array_filter(array_map('trim', explode(',', $websites)), fn ($website) => $website !== '');
+$origin = $_SERVER['HTTP_ORIGIN'] ?? null;
+if ($origin !== null) {
+    header('Vary: Origin');
+    if (!in_array($origin, $websites, true) && !in_array('*', $websites, true)) {
+        (new EnchiladaREST\EnchiladaResponse())->error("The settings of this server do not allow the website {$origin}", 403);
+        exit;
+    }
+    $api->enableCors(['origins' => $origin]);
+}
 
 // Health check. Without NATS the API still accepts jobs, which run once NATS is back. The answer
 // is therefore 200 with status "degraded", so that a proxy keeps the API in service.
@@ -121,14 +146,14 @@ $api->get('/metrics', function($req, $res) use ($jobStore) {
 });
 
 /**
- * Tell the consumer about a queued job. If this fails the job is still processed: the
- * consumer regularly looks for queued jobs in the database.
+ * Tell the consumer that a job was queued or cancelled. If this fails, the consumer finds out by
+ * itself: it regularly looks for such jobs in the database.
  */
-function pherb_publish_job(string $host, int $port, array $job): bool
+function pherb_publish_job(string $host, int $port, array $job, string $event = 'job'): bool
 {
     try {
         $stream = \Pherb\JetStream::connect($host, $port, 'pherb-api');
-        $stream->publish('pherb.jobs.transcribe', ['job_id' => $job['id']], "{$job['id']}:{$job['attempt']}:job");
+        $stream->publish('pherb.jobs.transcribe', ['job_id' => $job['id']], "{$job['id']}:{$job['attempt']}:{$event}");
         $stream->disconnect();
         return true;
     } catch (\Throwable $e) {
@@ -137,16 +162,34 @@ function pherb_publish_job(string $host, int $port, array $job): bool
     }
 }
 
-// Submit a new transcription job
-$api->post('/jobs', function($req, $res) use ($jobStore, $natsHost, $natsPort, $audioBasePath, $limits) {
+// Submit a job. "audio" is short for the input of the pipeline "transcribe".
+$api->post('/jobs', function($req, $res) use ($jobStore, $pipelines, $natsHost, $natsPort, $audioBasePath, $outputPath, $limits) {
     $body = $req->getJsonBody() ?? [];
 
-    if (empty($body['audio'])) {
-        $res->error('Missing required field: audio', 400);
+    $name = $body['pipeline'] ?? 'transcribe';
+    $pipeline = is_string($name) ? $pipelines[$name] ?? null : null;
+    if ($pipeline === null) {
+        $res->error('Unknown pipeline: use ' . implode(' or ', array_keys($pipelines)), 400);
         return;
     }
-
-    $audioFile = $body['audio'];
+    $given = $body['inputs'] ?? [];
+    if (!is_array($given)) {
+        $res->error('Invalid inputs: give an object', 400);
+        return;
+    }
+    $inputs = [];
+    foreach (array_keys($pipeline->inputs) as $input) {
+        $inputs[$input] = $given[$input] ?? $body[$input] ?? null;
+        if (empty($inputs[$input])) {
+            $res->error("Missing required field: {$input}", 400);
+            return;
+        }
+    }
+    $unknown = array_diff_key($given, $inputs);
+    if ($unknown) {
+        $res->error("Invalid inputs: the pipeline '{$name}' has no input '" . array_key_first($unknown) . "'", 400);
+        return;
+    }
     $options = $body['options'] ?? [];
     if (!is_array($options)) {
         $res->error('Invalid options: give an object', 400);
@@ -161,19 +204,28 @@ $api->post('/jobs', function($req, $res) use ($jobStore, $natsHost, $natsPort, $
     }
 
     $callbackUrl = $body['callback_url'] ?? null;
-    $problem = JobOptions::problem($options) ?? $limits->problem($audioFile, $options, $callbackUrl);
+    $problem = StageTypes::optionsProblem($pipeline, $options) ?? $limits->problem($inputs, $options, $callbackUrl);
     if ($problem !== null) {
         $res->error($problem, 400);
         return;
     }
-    if (!file_exists($audioBasePath . '/' . ltrim($audioFile, '/'))) {
-        $res->error("Audio file not found: {$audioFile}", 404);
-        return;
+    foreach ($inputs as $input => $file) {
+        $path = $audioBasePath . '/' . ltrim($file, '/');
+        if (!file_exists($path)) {
+            $res->error(ucfirst($input) . " file not found: {$file}", 404);
+            return;
+        }
+        // A new video can be larger than the old one
+        $free = @disk_free_space($outputPath);
+        if ($pipeline->inputs[$input] === 'video' && $free !== false && $free < 3 * filesize($path) + PHERB_DISK_RESERVE) {
+            $res->error('Not enough free space for the results of this job', 507);
+            return;
+        }
     }
 
     // Create job record
     $jobId = JobStore::generateId();
-    $job = $jobStore->create($jobId, 'transcribe', ['audio' => $audioFile], $options, $callbackUrl);
+    $job = $jobStore->create($jobId, $name, $inputs, $options, $callbackUrl);
 
     $published = pherb_publish_job($natsHost, (int)$natsPort, $jobStore->get($jobId));
 
@@ -186,7 +238,7 @@ $api->post('/jobs', function($req, $res) use ($jobStore, $natsHost, $natsPort, $
 });
 
 // Get job status
-$api->get('/jobs/{id}', function($req, $res) use ($jobStore) {
+$api->get('/jobs/{id}', function($req, $res) use ($jobStore, $stages) {
     $id = $req->getRouteParam('id');
     $job = $jobStore->get($id);
 
@@ -197,8 +249,13 @@ $api->get('/jobs/{id}', function($req, $res) use ($jobStore) {
 
     $response = [
         'job_id' => $job['id'],
+        'pipeline' => $job['pipeline'],
         'status' => $job['status'],
         'current_stage' => $job['current_stage'] ?? null,
+        'stages' => array_map(
+            fn ($stage) => ['stage' => $stage['stage'], 'state' => $stage['state'], 'progress' => $stage['progress'] === null ? null : (int)$stage['progress']],
+            array_values($stages->of($id))
+        ),
         'audio_path' => $job['audio_path'],
         'created_at' => $job['created_at'],
         'started_at' => $job['started_at'],
@@ -214,7 +271,7 @@ $api->get('/jobs/{id}', function($req, $res) use ($jobStore) {
         $response['error'] = $job['error_message'];
     }
 
-    if (!empty($job['options'])) {
+    if ($job['pipeline'] === 'transcribe' && !empty($job['options'])) {
         $opts = is_array($job['options']) ? $job['options'] : json_decode($job['options'], true);
         $response['format'] = ($opts['format'] ?? '') ?: 'json';
     }
@@ -223,7 +280,7 @@ $api->get('/jobs/{id}', function($req, $res) use ($jobStore) {
 });
 
 // Retry a failed job (resumes from last completed stage)
-$api->post('/jobs/{id}/retry', function($req, $res) use ($jobStore, $natsHost, $natsPort, $limits) {
+$api->post('/jobs/{id}/retry', function($req, $res) use ($jobStore, $pipelines, $natsHost, $natsPort, $limits) {
     $id = $req->getRouteParam('id');
     $job = $jobStore->get($id);
 
@@ -238,7 +295,9 @@ $api->post('/jobs/{id}/retry', function($req, $res) use ($jobStore, $natsHost, $
     }
 
     $options = $job['options'] ?? [];
-    $problem = JobOptions::problem($options) ?? $limits->problem($job['audio_path'], $options, $job['callback_url']);
+    $pipeline = $pipelines[$job['pipeline']] ?? null;
+    $problem = $pipeline === null ? "Unknown pipeline: {$job['pipeline']}"
+        : StageTypes::optionsProblem($pipeline, $options) ?? $limits->problem($job['inputs'] ?? ['audio' => $job['audio_path']], $options, $job['callback_url']);
     if ($problem !== null) {
         $res->error($problem, 400);
         return;
@@ -258,6 +317,51 @@ $api->post('/jobs/{id}/retry', function($req, $res) use ($jobStore, $natsHost, $
         'message' => 'Job retried, resuming from last completed stage',
         'nats_published' => $published,
     ]);
+});
+
+// Stop a job. What it wrote is removed, and it cannot be retried.
+$api->post('/jobs/{id}/cancel', function($req, $res) use ($jobStore, $natsHost, $natsPort) {
+    $id = $req->getRouteParam('id');
+    if (!$jobStore->get($id)) {
+        $res->error('Job not found', 404);
+        return;
+    }
+    if ($jobStore->markCancelled($id) === 0) {
+        $res->error('Only queued or processing jobs can be cancelled', 409);
+        return;
+    }
+    $res->json([
+        'job_id' => $id,
+        'status' => 'cancelled',
+        'nats_published' => pherb_publish_job($natsHost, (int)$natsPort, $jobStore->get($id), 'cancel'),
+    ]);
+});
+
+// List the results of a job
+$api->get('/jobs/{id}/artifacts', function($req, $res) use ($jobStore, $stages) {
+    $id = $req->getRouteParam('id');
+    $job = $jobStore->get($id);
+    if (!$job) {
+        $res->error('Job not found', 404);
+        return;
+    }
+    $res->json(['job_id' => $id, 'artifacts' => $job['status'] !== 'completed' ? [] : array_map(fn ($artifact) => [
+        'name' => "{$artifact['stage']}.{$artifact['name']}",
+        'type' => $artifact['type'],
+        'size' => $artifact['size'] === null ? null : (int)$artifact['size'],
+        'url' => '/audio/outputs/' . basename($artifact['path']),
+    ], $stages->artifacts($id, onlyResults: true))]);
+});
+
+// List the pipelines
+$api->get('/pipelines', function($req, $res) use ($pipelines) {
+    $res->json(['pipelines' => array_values(array_map(fn (Pipeline $pipeline) => [
+        'name' => $pipeline->name,
+        'title' => $pipeline->title,
+        'description' => $pipeline->description,
+        'inputs' => $pipeline->inputs,
+        'results' => array_map(fn ($result) => implode('.', $result), $pipeline->results),
+    ], $pipelines))]);
 });
 
 // List recent jobs

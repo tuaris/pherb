@@ -423,7 +423,12 @@ class PherbConsumer
         $type = is_string($event['stage'] ?? null) ? $event['stage'] : '';
         $sequence = isset($event['stage_seq']) ? (int)$event['stage_seq'] : null;
         $job = $jobId === '' ? null : $this->jobStore->get($jobId);
-        $stage = $job ? $this->stages->findForEvent($jobId, $type, $sequence) : null;
+        $pipeline = $job ? $this->pipelines[$job['pipeline']] ?? null : null;
+        // The stages of a job that an earlier version started are not recorded yet
+        if ($pipeline !== null && $job['status'] === 'processing' && !$this->stages->of($jobId)) {
+            $this->planStages($job, $pipeline);
+        }
+        $stage = $pipeline ? $this->stages->findForEvent($jobId, $type, $sequence) : null;
         if ($stage === null || ($job['status'] !== 'processing' && $stage['state'] !== 'stopping')) {
             $this->logDaemon("[{$jobId}] Ignoring an event about stage '{$type}': nothing waits for it");
             return;

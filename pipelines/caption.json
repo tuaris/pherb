@@ -1,0 +1,13 @@
+{
+  "title": "Captioned video",
+  "description": "Writes what is said into the picture of a video. Works for English speech.",
+  "inputs": { "video": "video" },
+  "stages": [
+    { "id": "convert", "uses": "convert", "in": { "media": "input.video" } },
+    { "id": "whisper", "uses": "whisper", "in": { "audio": "convert.wav" } },
+    { "id": "align", "uses": "align", "in": { "audio": "convert.wav", "transcript": "whisper.json" } },
+    { "id": "captions", "uses": "captions", "in": { "transcript": "whisper.json", "words": "align.json" } },
+    { "id": "video", "uses": "burn", "in": { "video": "input.video", "captions": "captions.ass", "audio": "convert.wav" } }
+  ],
+  "results": ["video.mp4", "captions.srt", "captions.vtt"]
+}

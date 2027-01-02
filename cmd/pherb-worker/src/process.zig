@@ -1,8 +1,9 @@
 //! Runs one stage command to its end.
 //!
-//! `run` blocks the calling thread in a single kqueue wait for the command's exit, its error
-//! output, its deadline and the signals that stop the worker. It must not run on an event loop
-//! thread. At most one call may be active, because it owns SIGTERM and SIGINT while it runs.
+//! `run` blocks the calling thread in a single kqueue wait for the command's exit, its output, its
+//! deadline, a request to cancel it and the signals that stop the worker. It must not run on an
+//! event loop thread. At most one call may be active, because it owns SIGTERM and SIGINT while it
+//! runs.
 
 const std = @import("std");
 const posix = std.posix;
@@ -26,6 +27,79 @@ pub const Outcome = union(enum) {
     timed_out,
     /// Stopped because the worker itself was asked to stop.
     interrupted,
+    /// Stopped by `Control.cancel`.
+    canceled,
+};
+
+/// How to read the progress of a command from the lines it prints: the number after `key`, of
+/// which `total` means that it is done.
+pub const ProgressFormat = struct {
+    key: []const u8,
+    total: u64,
+};
+
+/// Connects a running command to another thread.
+pub const Control = struct {
+    /// A byte in this pipe cancels the command.
+    pipe: [2]posix.fd_t,
+    /// Written by the thread in `run` and read by others. The value stands for itself, no other data
+    /// depends on it, so the order of accesses does not matter.
+    percent: std.atomic.Value(u8) = .init(0),
+
+    pub fn init() !Control {
+        return .{ .pipe = try posix.pipe2(.{ .CLOEXEC = true, .NONBLOCK = true }) };
+    }
+
+    /// Only after `run` has returned.
+    pub fn deinit(self: *Control) void {
+        for (self.pipe) |fd| posix.close(fd);
+        self.* = undefined;
+    }
+
+    /// Does not wait. It also works before the command has started.
+    pub fn cancel(self: *Control) void {
+        _ = posix.write(self.pipe[1], "x") catch |err| switch (err) {
+            error.WouldBlock => {}, // the pipe is full of earlier requests
+            else => std.log.scoped(.pherb_worker).err("cannot cancel the command: {}", .{err}),
+        };
+    }
+};
+
+pub const Options = struct {
+    /// Zero means no limit.
+    time_limit_ms: u64 = 0,
+    progress: ?ProgressFormat = null,
+};
+
+const Stream = enum(usize) { stdout, stderr };
+
+/// Finds the progress in a stream, however its lines are divided between reads.
+const ProgressScanner = struct {
+    line: [256]u8 = undefined,
+    line_len: usize = 0,
+
+    /// Returns the last percentage in `bytes`, if there is one.
+    fn feed(self: *ProgressScanner, format: ProgressFormat, bytes: []const u8) ?u8 {
+        var percent: ?u8 = null;
+        for (bytes) |byte| {
+            if (byte == '\n' or byte == '\r') {
+                percent = parse(format, self.line[0..self.line_len]) orelse percent;
+                self.line_len = 0;
+            } else if (self.line_len < self.line.len) {
+                self.line[self.line_len] = byte;
+                self.line_len += 1;
+            }
+        }
+        return percent;
+    }
+
+    fn parse(format: ProgressFormat, line: []const u8) ?u8 {
+        const start = std.mem.indexOf(u8, line, format.key) orelse return null;
+        const text = std.mem.trimLeft(u8, line[start + format.key.len ..], " \t");
+        const end = std.mem.indexOfNone(u8, text, "0123456789") orelse text.len;
+        const value = std.fmt.parseInt(u64, text[0..end], 10) catch return null;
+        return @intCast(@min(100, @as(u128, value) * 100 / @max(1, format.total)));
+    }
 };
 
 pub const Result = struct {
@@ -80,11 +154,12 @@ pub const Excerpt = struct {
     }
 };
 
-/// Run `argv` in its own process group and wait for it. A `time_limit_ms` of zero means no limit.
+/// Run `argv` in its own process group and wait for it.
 pub fn run(
     allocator: std.mem.Allocator,
     argv: []const []const u8,
-    time_limit_ms: u64,
+    options: Options,
+    control: *Control,
 ) !Result {
     assert(argv.len > 0);
     const kq = try posix.kqueue();
@@ -92,39 +167,51 @@ pub fn run(
 
     var child: std.process.Child = .init(argv, allocator);
     child.stdin_behavior = .Ignore;
-    child.stdout_behavior = .Ignore;
+    child.stdout_behavior = if (options.progress != null) .Pipe else .Ignore;
     child.stderr_behavior = .Pipe;
     child.pgid = 0;
     try child.spawn();
     const stderr_fd = child.stderr.?.handle;
     defer posix.close(stderr_fd);
+    const stdout_fd: ?posix.fd_t = if (child.stdout) |file| file.handle else null;
+    defer if (stdout_fd) |fd| posix.close(fd);
     child.waitForSpawn() catch |err| {
         _ = posix.waitpid(child.id, 0);
         return err;
     };
 
-    var supervisor: Supervisor = .{ .kq = kq, .pid = child.id, .stderr_fd = stderr_fd };
+    var supervisor: Supervisor = .{
+        .kq = kq,
+        .pid = child.id,
+        .stdout_fd = stdout_fd,
+        .stderr_fd = stderr_fd,
+        .control = control,
+        .progress = options.progress,
+    };
     errdefer {
         supervisor.signalGroup(posix.SIG.KILL);
         _ = posix.waitpid(child.id, 0);
     }
-    return supervisor.wait(time_limit_ms);
+    return supervisor.wait(options.time_limit_ms);
 }
 
 const Supervisor = struct {
     kq: posix.fd_t,
     pid: posix.pid_t,
+    stdout_fd: ?posix.fd_t,
     stderr_fd: posix.fd_t,
+    control: *Control,
+    progress: ?ProgressFormat,
+    scanners: [2]ProgressScanner = .{ .{}, .{} },
     stderr: Excerpt = .{},
     stopped_by: ?Outcome = null,
     /// Changes handed to the kernel with the next wait.
-    changes: [4]posix.Kevent = undefined,
+    changes: [8]posix.Kevent = undefined,
     changes_len: usize = 0,
 
     fn wait(self: *Supervisor, time_limit_ms: u64) !Result {
-        const flags = try posix.fcntl(self.stderr_fd, posix.F.GETFL, 0);
-        const nonblock: u32 = @bitCast(posix.O{ .NONBLOCK = true });
-        _ = try posix.fcntl(self.stderr_fd, posix.F.SETFL, flags | nonblock);
+        try setNonblocking(self.stderr_fd);
+        if (self.stdout_fd) |fd| try setNonblocking(fd);
 
         // The watch must exist before the signals are ignored, or one in between would be lost.
         var watches: [stop_signals.len]posix.Kevent = undefined;
@@ -144,6 +231,10 @@ const Supervisor = struct {
         const once = c.EV.ADD | c.EV.ONESHOT;
         self.stage(change(@intCast(self.pid), c.EVFILT.PROC, once, c.NOTE.EXIT, 0));
         self.stage(change(@intCast(self.stderr_fd), c.EVFILT.READ, c.EV.ADD, 0, 0));
+        if (self.stdout_fd) |fd| {
+            self.stage(change(@intCast(fd), c.EVFILT.READ, c.EV.ADD, 0, 0));
+        }
+        self.stage(change(@intCast(self.control.pipe[0]), c.EVFILT.READ, once, 0, 0));
         if (time_limit_ms > 0) self.stageTimer(timer_deadline, time_limit_ms);
 
         while (!try self.waitOnce()) {}
@@ -160,8 +251,13 @@ const Supervisor = struct {
             if (event.flags & c.EV.ERROR != 0) return error.EventRegistrationFailed;
             switch (event.filter) {
                 c.EVFILT.PROC => exited = true,
-                c.EVFILT.READ => if (!try self.readStderr()) {
-                    self.stage(change(event.ident, c.EVFILT.READ, c.EV.DELETE, 0, 0));
+                c.EVFILT.READ => if (event.ident == @as(usize, @intCast(self.control.pipe[0]))) {
+                    self.terminate(.canceled);
+                } else {
+                    const is_stderr = event.ident == @as(usize, @intCast(self.stderr_fd));
+                    if (!try self.read(if (is_stderr) .stderr else .stdout)) {
+                        self.stage(change(event.ident, c.EVFILT.READ, c.EV.DELETE, 0, 0));
+                    }
                 },
                 c.EVFILT.SIGNAL => self.terminate(.interrupted),
                 c.EVFILT.TIMER => switch (event.ident) {
@@ -180,7 +276,7 @@ const Supervisor = struct {
         // A process the command left behind may hold the pipe open, so this does not wait for its
         // end. What the command itself wrote fits in the pipe and is read by a few calls.
         for (0..4) |_| {
-            if (!try self.readStderr()) break;
+            if (!try self.read(.stderr)) break;
         }
         // The group cannot be reused by another process before its leader is reaped below.
         if (self.stopped_by != null) self.signalGroup(posix.SIG.KILL);
@@ -193,13 +289,20 @@ const Supervisor = struct {
     }
 
     /// Read once. Returns false at the end of the stream.
-    fn readStderr(self: *Supervisor) !bool {
+    fn read(self: *Supervisor, stream: Stream) !bool {
         var buffer: [read_len_max]u8 = undefined;
-        const len = posix.read(self.stderr_fd, &buffer) catch |err| switch (err) {
+        const fd = if (stream == .stderr) self.stderr_fd else self.stdout_fd.?;
+        const len = posix.read(fd, &buffer) catch |err| switch (err) {
             error.WouldBlock => return true,
             else => return err,
         };
-        self.stderr.append(buffer[0..len]);
+        if (stream == .stderr) self.stderr.append(buffer[0..len]);
+        if (self.progress) |format| {
+            const scanner = &self.scanners[@intFromEnum(stream)];
+            if (scanner.feed(format, buffer[0..len])) |percent| {
+                self.control.percent.store(percent, .monotonic);
+            }
+        }
         return len > 0;
     }
 
@@ -232,6 +335,12 @@ const Supervisor = struct {
     }
 };
 
+fn setNonblocking(fd: posix.fd_t) !void {
+    const flags = try posix.fcntl(fd, posix.F.GETFL, 0);
+    const nonblock: u32 = @bitCast(posix.O{ .NONBLOCK = true });
+    _ = try posix.fcntl(fd, posix.F.SETFL, flags | nonblock);
+}
+
 fn change(ident: usize, filter: i16, flags: u16, fflags: u32, data: i64) posix.Kevent {
     return .{
         .ident = ident,
@@ -245,8 +354,14 @@ fn change(ident: usize, filter: i16, flags: u16, fflags: u32, data: i64) posix.K
 
 const testing = std.testing;
 
+fn runCommand(argv: []const []const u8, options: Options) !Result {
+    var control: Control = try .init();
+    defer control.deinit();
+    return run(testing.allocator, argv, options, &control);
+}
+
 fn runShell(script: []const u8, time_limit_ms: u64) !Result {
-    return run(testing.allocator, &.{ "/bin/sh", "-c", script }, time_limit_ms);
+    return runCommand(&.{ "/bin/sh", "-c", script }, .{ .time_limit_ms = time_limit_ms });
 }
 
 fn expectText(expected: []const u8, excerpt: *const Excerpt) !void {
@@ -296,7 +411,7 @@ test "run drains more error output than a pipe holds" {
 
 test "run returns when the command exits, not at an interval" {
     var timer = try std.time.Timer.start();
-    for (0..20) |_| _ = try run(testing.allocator, &.{"/usr/bin/true"}, 0);
+    for (0..20) |_| _ = try runCommand(&.{"/usr/bin/true"}, .{});
     try testing.expect(timer.read() < 1500 * std.time.ns_per_ms);
 }
 
@@ -336,5 +451,64 @@ test "run stops the command when the worker is asked to stop" {
 }
 
 test "run reports a command that does not exist" {
-    try testing.expectError(error.FileNotFound, run(testing.allocator, &.{"/nonexistent"}, 0));
+    try testing.expectError(error.FileNotFound, runCommand(&.{"/nonexistent"}, .{}));
+}
+
+test "ProgressScanner finds the number however the text is divided" {
+    const text = "whisper_progress: progress =  5%\nnoise\nprogress =N/A\r" ++
+        " progress = 250 x\nprogress = 9";
+    for (1..text.len) |step| {
+        var scanner: ProgressScanner = .{};
+        var found: [2]u8 = undefined;
+        var found_len: usize = 0;
+        var start: usize = 0;
+        while (start < text.len) : (start += step) {
+            const part = text[start..@min(start + step, text.len)];
+            const format: ProgressFormat = .{ .key = "progress =", .total = 500 };
+            const percent = scanner.feed(format, part) orelse continue;
+            found[found_len] = percent;
+            found_len += 1;
+        }
+        // The last line has no end yet, so its number may be incomplete.
+        try testing.expectEqual(50, found[found_len - 1]);
+        if (found_len > 1) try testing.expectEqual(1, found[0]);
+    }
+}
+
+test "ProgressScanner survives long lines, large numbers and a total of zero" {
+    var scanner: ProgressScanner = .{};
+    const zero: ProgressFormat = .{ .key = "t=", .total = 0 };
+    try testing.expectEqual(null, scanner.feed(zero, "x" ** 1000 ++ "t=5\n"));
+    try testing.expectEqual(100, scanner.feed(zero, "t=18446744073709551615\n"));
+    try testing.expectEqual(null, scanner.feed(zero, "t=99999999999999999999999\nt=-5\n"));
+}
+
+test "run reads the progress from both outputs and survives much output" {
+    var control: Control = try .init();
+    defer control.deinit();
+    const script = "echo p=10; dd if=/dev/zero bs=64k count=16 2>/dev/null; echo; echo p=70 >&2";
+    const format: ProgressFormat = .{ .key = "p=", .total = 100 };
+    const argv = [_][]const u8{ "/bin/sh", "-c", script };
+    const result = try run(testing.allocator, &argv, .{ .progress = format }, &control);
+    try testing.expectEqual(0, result.outcome.exited);
+    try testing.expectEqual(70, control.percent.load(.monotonic));
+}
+
+test "run stops the command when it is canceled before or during the run" {
+    var timer = try std.time.Timer.start();
+    for ([_]u64{ 0, 300 }) |delay_ms| {
+        var control: Control = try .init();
+        defer control.deinit();
+        const thread = try std.Thread.spawn(.{}, struct {
+            fn cancelLater(target: *Control, ms: u64) void {
+                std.Thread.sleep(ms * std.time.ns_per_ms);
+                target.cancel();
+            }
+        }.cancelLater, .{ &control, delay_ms });
+        defer thread.join();
+        const argv = [_][]const u8{ "/bin/sh", "-c", "sleep 60; echo not reached" };
+        const result = try run(testing.allocator, &argv, .{}, &control);
+        try testing.expect(result.outcome == .canceled);
+    }
+    try testing.expect(timer.read() < 5 * std.time.ns_per_s);
 }
