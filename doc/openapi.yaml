@@ -1,8 +1,10 @@
 openapi: '3.0.3'
 info:
   title: Pherb API
-  description: Speech processing orchestrator REST API
-  version: 0.8.6
+  description: >-
+    REST API of Pherb, a media pipeline for speech and video. A request with an `Origin` header, which browsers
+    send for websites, gets the status 403 unless the settings of the server list that website.
+  version: 0.9.0
   license:
     name: BSD-2-Clause
 
@@ -43,21 +45,35 @@ paths:
 
   /jobs:
     post:
-      summary: Submit a transcription job
+      summary: Submit a job
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [audio]
               properties:
+                pipeline:
+                  type: string
+                  default: transcribe
+                  description: Name of a pipeline, see `/pipelines`
+                inputs:
+                  type: object
+                  description: >-
+                    The files to work on by input name, such as `audio` for `transcribe` and `video` for `caption`.
+                    Each is a path in the audio folder, relative to it.
+                  additionalProperties:
+                    type: string
+                  example: {video: talk.mp4}
                 audio:
                   type: string
-                  description: Path of a file in the audio folder, relative to it
+                  description: Short for `inputs.audio`
                   example: meeting-2026-05-19.wav
                 options:
                   type: object
+                  description: >-
+                    `caption` takes `position`, `size`, `highlight`, `model`, `models_dir`, `language`, `prompt` and
+                    `threads`, and refuses others. `transcribe` uses all but the first three.
                   properties:
                     model:
                       type: string
@@ -98,6 +114,20 @@ paths:
                     models_dir:
                       type: string
                       description: Folder in the models folder of the server to take the model from
+                    position:
+                      type: string
+                      enum: [bottom, top, middle]
+                      default: bottom
+                      description: Place of the captions in the picture
+                    size:
+                      type: string
+                      enum: [small, medium, large]
+                      default: medium
+                      description: Size of the captions
+                    highlight:
+                      type: boolean
+                      default: false
+                      description: Show the word that is being said in another color
                     delivery:
                       type: object
                       required: [method]
@@ -113,9 +143,9 @@ paths:
                   type: string
                   format: uri
                   description: >-
-                    Optional address that gets a POST request when the job is completed or failed. The settings of
+                    Optional address that gets a POST request when the job is completed, failed or cancelled. The settings of
                     the server must allow its host. The body has
-                    `job_id`, `status`, `result_path` (null for a failed job), `completed_at` and, for a failed
+                    `job_id`, `status`, `result_path` (null unless the job is completed), `completed_at` and, for a failed
                     job, `error`. A job that is retried reports again. A request without a 2xx answer within 10 seconds
                     is sent again, up to 6 times over about 31 hours, so the same report can arrive twice.
       responses:
@@ -140,7 +170,9 @@ paths:
             A required field is missing, the options cannot work, or the settings of the server do not allow
             them. `error` gives the reason.
         '404':
-          description: Audio file not found
+          description: Input file not found
+        '507':
+          description: Too little free space for the results of a video
 
     get:
       summary: List recent jobs
@@ -155,7 +187,7 @@ paths:
           in: query
           schema:
             type: string
-            enum: [queued, processing, completed, failed]
+            enum: [queued, processing, completed, failed, cancelled]
       responses:
         '200':
           description: Job list
@@ -221,6 +253,109 @@ paths:
         '409':
           description: The job has not failed
 
+  /jobs/{id}/cancel:
+    post:
+      summary: Stop a job
+      description: >-
+        Ends the running program within seconds and removes what the job wrote. The uploaded files stay. A
+        cancelled job cannot be retried.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The job is cancelled
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  job_id:
+                    type: string
+                  status:
+                    type: string
+                    example: cancelled
+                  nats_published:
+                    type: boolean
+        '404':
+          description: Job not found
+        '409':
+          description: The job has already ended
+
+  /jobs/{id}/artifacts:
+    get:
+      summary: List the results of a job
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The results. The list is empty until the job is completed.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  job_id:
+                    type: string
+                  artifacts:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        name:
+                          type: string
+                          example: captions.srt
+                        type:
+                          type: string
+                          example: application/x-subrip
+                        size:
+                          type: integer
+                          nullable: true
+                          description: Bytes. Null for a job of a version before 0.9.
+                        url:
+                          type: string
+        '404':
+          description: Job not found
+
+  /pipelines:
+    get:
+      summary: List the pipelines
+      responses:
+        '200':
+          description: What jobs can do
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  pipelines:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        name:
+                          type: string
+                        title:
+                          type: string
+                        description:
+                          type: string
+                        inputs:
+                          type: object
+                          description: Kind of file by input name
+                          additionalProperties:
+                            type: string
+                        results:
+                          type: array
+                          items:
+                            type: string
+
   /metrics:
     get:
       summary: Metrics for Prometheus
@@ -238,6 +373,8 @@ components:
       type: object
       properties:
         id:
+          type: string
+        pipeline:
           type: string
         audio_path:
           type: string
@@ -260,12 +397,31 @@ components:
       properties:
         job_id:
           type: string
+        pipeline:
+          type: string
         status:
           type: string
-          enum: [queued, processing, completed, failed]
+          enum: [queued, processing, completed, failed, cancelled]
         current_stage:
           type: string
           nullable: true
+          description: The first stage that has not ended. Others can run at the same time.
+        stages:
+          type: array
+          description: Empty until the job starts
+          items:
+            type: object
+            properties:
+              stage:
+                type: string
+              state:
+                type: string
+                enum: [pending, ready, sent, retrying, completed, skipped, failed, stopping, cancelled]
+                description: "`ready` waits for a free CPU, `sent` runs or waits for a worker."
+              progress:
+                type: integer
+                nullable: true
+                description: Percent, while the stage runs and its program reports it
         audio_path:
           type: string
         created_at:

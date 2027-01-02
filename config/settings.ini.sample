@@ -18,6 +18,11 @@ output_path = /data/audio/outputs
 ; Folder with the Whisper models, as the whisper worker sees it
 models_path = /models/whisper
 
+[api]
+; Websites whose pages may call the API, separated by commas, such as https://pherb.example.com.
+; Empty = none, "*" = any. Programs such as curl are not affected.
+websites =
+
 [callbacks]
 ; Hosts that a job may name in callback_url, separated by commas. Empty = none.
 ; "host" allows all its ports, "host:port" one, "*.example.com" all names below it, "*" any host.
@@ -28,7 +33,7 @@ hosts =
 folders =
 
 [cpu]
-; The stages whisper, pyannote and align run only while their threads together stay within
+; The stages whisper, pyannote, align and burn run only while their threads together stay within
 ; this number. Others wait. On a host that runs all stages, use about two thirds of its
 ; cores, such as 16 of 24: stages become many times slower without enough free cores.
 threads = 8

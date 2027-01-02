@@ -60,6 +60,8 @@ final class CaptionsTest extends TestCase
         $srt = fn (array $segments) => Captions::fromTranscript($segments, [], 1920, 1080)->toSrt();
         $this->assertSame('', $srt([]));
         $this->assertSame('', $srt([['words' => []]]));
+        $silence = array_map(fn ($raw) => ['raw' => $raw, 'start' => 0, 'end' => 1], [' [', 'BL', 'ANK', '_', 'AUD', 'IO', ']']);
+        $this->assertSame('', $srt([['words' => $silence]]));
         $long = str_repeat('x', 200);
         $this->assertSame([['00:00:00,000', '00:00:01,000', $long]], self::entries($srt(self::speech($long))), 'a word that is too long');
         $words = [['raw' => ' late', 'start' => 5, 'end' => 4], ['raw' => ' early', 'start' => 1, 'end' => 2], ['raw' => ' >>', 'start' => 2, 'end' => 2]];

@@ -4,14 +4,13 @@
 # JetStream durable consumer, spawns the configured binary, sends inProgress
 # heartbeats while running, and publishes a completion event when done.
 #
-# Each worker instance handles ONE stage. Scale horizontally by running
+# Each worker instance handles ONE stage type. Scale horizontally by running
 # multiple instances with the same consumer name (competing consumers).
 #
 # Specify config file path with: pherb-worker -c /path/to/worker.conf
 # Default path: /usr/local/etc/pherb/worker.conf
 #
-# Security: the config pins WHAT binary executes. The payload controls only
-# the arguments — it cannot change the binary or inject shell commands.
+# The program is set here. A message can only add arguments to it, and no shell reads them.
 
 # NATS server URL
 nats_url = nats://127.0.0.1:4222
@@ -19,7 +18,7 @@ nats_url = nats://127.0.0.1:4222
 # JetStream stream name (must match consumer's stream config)
 # stream = PHERB
 
-# Stage configuration — one [stage] section per worker instance.
+# Stage configuration: one [stage] section per worker instance.
 # subject  = JetStream subject to pull from
 # consumer = Durable consumer name (shared across all workers for this stage)
 # command  = Binary path + optional fixed arguments (space-separated)
@@ -60,6 +59,12 @@ nats_url = nats://127.0.0.1:4222
 #   subject = pherb.stage.align
 #   consumer = pherb-stage-align
 #   command = /usr/local/bin/python3.11 /usr/local/libexec/pherb/pherb-align.py
+#   ack_wait = 300
+#
+# Writing captions into a video. FFmpeg needs libass, and the font Noto Sans must be installed:
+#   subject = pherb.stage.burn
+#   consumer = pherb-stage-burn
+#   command = /usr/local/bin/ffmpeg
 #   ack_wait = 300
 #
 # Delivery:

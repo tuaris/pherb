@@ -27,6 +27,9 @@ final class Captions
     private const TEXT_WIDTH = 0.86;
     private const LINE_LETTERS_MAX = 42;
 
+    /** What Whisper writes for a recording without speech. It comes in several tokens. */
+    private const SILENCE = '[BLANK_AUDIO]';
+
     private const PAUSE_MS = 700;
     private const DURATION_MS_MAX = 6000;
     /** A caption stays this long, if the next one leaves room for it. */
@@ -97,7 +100,7 @@ final class Captions
                 }
             }
         }
-        return $words;
+        return array_values(array_filter($words, fn ($word) => $word['text'] !== self::SILENCE));
     }
 
     /**

@@ -18,30 +18,13 @@ coordinates the pipeline via NATS messages.
 
 ## Architecture
 
-The worker is stage-agnostic — a generic NATS-to-process bridge. Each instance
-pulls from a single JetStream durable consumer and runs the configured command.
-Multiple workers for the same stage compete for jobs (load balancing). The
-consumer (orchestrator) owns all paths and pipeline logic.
+The consumer reads the pipelines from its folder `pipelines/` and refuses to start if one has a mistake.
+A definition names the stages, their type, and which output each one reads. It cannot name a
+program: that is set in the `worker.conf` of the worker.
 
-```
-┌──────────────────────────────────────────────────────────────────────┐
-│ Consumer (orchestrator)                                               │
-│   - Publishes stage messages to JetStream subjects                    │
-│   - Advances pipeline on completion events                            │
-│   - Merges + formats final output                                     │
-│   - Optionally dispatches delivery stage                              │
-└───────────┬──────────────┬──────────────┬──────────┬──────────┬──────┘
-            │              │              │          │          │
-    ┌───────▼──────┐ ┌────▼─────┐ ┌──────▼──────┐ ┌▼────────┐ ┌▼────────┐
-    │ convert      │ │ whisper  │ │ pyannote    │ │ align   │ │ deliver │
-    │ worker(s)    │ │ worker(s)│ │ worker(s)   │ │ worker  │ │ worker  │
-    │ (any host)   │ │ (GPU)    │ │ (GPU)       │ │ (CPU)   │ │ (CPU)   │
-    └──────────────┘ └──────────┘ └─────────────┘ └─────────┘ └─────────┘
-         ↑                ↑              ↑             ↑            ↑
-    Pull consumer    Pull consumer  Pull consumer Pull consumer Pull consumer
-    pherb-stage-     pherb-stage-   pherb-stage-  pherb-stage- pherb-stage-
-    convert          whisper        pyannote      align        deliver
-```
+When the inputs of a stage are ready, the consumer runs it itself (`transcript`, `captions`) or sends it
+to the subject of its type. Workers of the same type compete for the messages. Each worker runs one
+stage at a time and reports the end, which lets the consumer start the next ones.
 
 ## Jails
 
@@ -49,8 +32,9 @@ consumer (orchestrator) owns all paths and pipeline logic.
 |------|---------|-------------|
 | pherb | Consumer + API (PHP, Apache) | /data/audio (rw) |
 | webdav | Audio upload/download | /data/audio (rw) |
-| nats | NATS JetStream | — |
-| mariadb | MariaDB | — |
+| nats | NATS JetStream | none |
+| mariadb | MariaDB | none |
+| ffmpeg | pherb-worker (two: convert and burn) + ffmpeg + font | /data/audio (rw) |
 | whisper | pherb-worker + whisper-cli + models | /data/audio (rw) |
 | pyannote | pherb-worker + pyannote (Python) | /data/audio (rw) |
 | wav2vec2 | pherb-worker + wav2vec2 (Python) | /data/audio (rw) |
@@ -61,19 +45,22 @@ only on loopback or on a network that nobody else can reach.
 
 ## NATS Subjects
 
-All subjects are captured by the PHERB JetStream stream. Workers use pull
+All subjects but `pherb.control.*` are captured by the PHERB JetStream stream. Workers use pull
 consumers with competing consumer load balancing. Delivery is at least once: a
 stage runs again if its worker dies or is stopped while the command runs.
 
 | Subject | Purpose |
 |---------|---------|
-| `pherb.jobs.transcribe` | New job requests (API → consumer) |
-| `pherb.stage.convert` | Consumer → convert workers |
+| `pherb.jobs.transcribe` | New and cancelled jobs of all pipelines (API → consumer) |
+| `pherb.stage.convert` | Consumer → convert workers, for the types `convert` and `extract` |
 | `pherb.stage.whisper` | Consumer → whisper workers |
 | `pherb.stage.pyannote` | Consumer → pyannote workers |
 | `pherb.stage.align` | Consumer → alignment workers |
+| `pherb.stage.burn` | Consumer → workers that write captions into a video |
 | `pherb.stage.deliver` | Consumer → delivery workers (optional) |
 | `pherb.pipeline.completed` | Worker → consumer: stage completion/failure |
+| `pherb.control.stop` | Consumer → all workers: end a stage. Not stored, repeated until the stage has ended |
+| `pherb.control.progress` | Worker → consumer: progress in percent. Not stored |
 
 ### Durable Consumers
 
@@ -84,6 +71,7 @@ stage runs again if its worker dies or is stopped while the command runs.
 | `pherb-stage-whisper` | `pherb.stage.whisper` | 300s | Whisper workers compete |
 | `pherb-stage-pyannote` | `pherb.stage.pyannote` | 300s | Pyannote workers compete |
 | `pherb-stage-align` | `pherb.stage.align` | 300s | Alignment workers compete |
+| `pherb-stage-burn` | `pherb.stage.burn` | 300s | Caption workers compete |
 | `pherb-stage-deliver` | `pherb.stage.deliver` | 120s | Delivery workers compete |
 | `pherb-pipeline` | `pherb.pipeline.completed` | 30s | Orchestrator processes completions |
 
@@ -91,8 +79,12 @@ stage runs again if its worker dies or is stopped while the command runs.
 
 **Dispatch (consumer → worker):**
 ```json
-{"job_id": "abc123", "audio_path": "/data/audio/file.wav", "output_path": "/data/audio/outputs/abc123.whisper.json"}
+{"job_id": "abc123", "output_path": "/data/audio/outputs/abc123.video.mp4", "post_rename": "/data/audio/outputs/.tmp_abc123.video.mp4",
+ "args": ["-i", "/data/audio/talk.mp4", "..."], "progress": {"key": "out_time_us=", "total": 62000000}}
 ```
+
+The worker adds `args` to its command. It renames `post_rename` to `output_path` when the command has
+succeeded. With `progress`, it reads the number after `key` from the printed lines, and `total` means done.
 
 **Completion (worker → consumer):**
 ```json
@@ -100,27 +92,41 @@ stage runs again if its worker dies or is stopped while the command runs.
 ```
 
 `stage_seq` is the stream sequence of the dispatch message the event answers. A failed stage
-has `"status": "failed"` and `"error"` in place of `output_path`.
+has `"status": "failed"` and `"error"` in place of `output_path`, one that was ended on request has
+`"status": "cancelled"`.
+
+**Stop (consumer → workers):** `{"stage_seq": 42}`
+
+**Progress (worker → consumer):** `{"job_id": "abc123", "stage_seq": 42, "progress": 60}`, at most every 2 seconds
 
 ## Recovery
 
-The jobs table is the record of every job: `current_stage` names the stage it is in and
-`stage_seq` the message it waits for. Every `[recovery] interval` seconds the consumer:
+The table `job_stages` records the state of every stage and the number of the message it waits for,
+`artifacts` the files. Every `[recovery] interval` seconds the consumer:
 
 - starts queued jobs whose job message did not arrive,
 - sends the stage message again if a dispatch was interrupted,
+- repeats the request to end the stages of cancelled jobs until the workers report it,
 - treats a stage as failed if its message is no longer waiting or being handled although no event
   about it is left ("the stage ended without reporting a result").
 
 A failed stage is tried again after 30 seconds and after 2 more minutes (`[recovery] stage_retries`
 and `retry_delay`). Until then the job has `status` `processing`, and `retry_at` tells when the next
 try is due. Other jobs do not wait for it. After the last try the job fails, and
-`POST /jobs/{id}/retry` resumes it at that stage. A stage that was stopped at its time limit is not
+`POST /jobs/{id}/retry` resumes it at that stage. If a stage fails while others of the job run, those are stopped and run again with the retry. A stage that was stopped at its time limit is not
 tried again.
 
 A stage whose worker is down keeps waiting. A command that never ends is stopped at the
 worker's `time_limit`. After losing NATS or the database, the consumer reconnects with a delay
 of 1 to 30 seconds and the workers reconnect without a limit.
+
+## Cancelling
+
+`POST /jobs/{id}/cancel` marks the job, and the consumer ends its stages: it removes waiting messages
+and asks the worker of a running one to stop. The worker ends the program with all its child processes, after
+10 seconds by force. Until it reports, the stage is `stopping` and keeps its part of the CPU budget. Then the
+files of the job are removed, but not the uploads. A worker older than 0.9 does not know the request: its stage
+runs to the end, and the result is dropped.
 
 ## What a job may use
 
@@ -128,26 +134,31 @@ The API refuses a job, or the retry of one, that goes beyond these limits of `se
 
 | Field of the job | Limit |
 |---|---|
-| `audio` | A file in `[storage] audio_path`, also after following links |
+| `audio`, `inputs` | A file in `[storage] audio_path`, also after following links |
 | `options.models_dir` | `[storage] models_path` or a folder in it |
 | `options.delivery.path` | A file in one of `[delivery] folders`, none at first |
 | `callback_url` | `http` or `https` to one of `[callbacks] hosts`, none at first |
 
+A job with a video also needs free space for three times its size plus 1 GB in the output folder.
+
+Browsers add the address of the website to a request. The API refuses it unless `[api] websites` lists that
+address. Without this, any website could start or cancel jobs through the browser of somebody inside the network.
+
 ## CPU budget
 
-The stages `whisper`, `pyannote` and `align` use many threads for a long time, and slow each other
+The stages `whisper`, `pyannote`, `align` and `burn` use many threads for a long time, and slow each other
 down many times over when they compete for cores. The consumer therefore sends such a stage only
 while the threads of all running ones stay within `[cpu] threads` of `settings.ini`. With the default
 `stage_threads = 0`, each gets the whole budget and one runs at a time. This is the fastest for a single
 job. Keep `threads` a few below the number of cores, because other programs need some too.
 
 - Jobs are served in the order they were created: an older job finishes its stages before a newer
-  one starts its own. `convert` and `deliver` are not limited.
-- A job whose stage waits for room has `status` `processing`, its `current_stage`, and no `stage_seq`.
+  one starts its own. Stages of other types are not limited.
+- A job whose stage waits for room has `status` `processing`, and the stage is `ready`.
 - The option `threads` of a job changes the number for Whisper, up to the whole budget.
 - A stage that no worker takes within `[recovery] interval` seconds stops counting, so a worker that
   is down does not hold up other jobs. When it returns, its stage can exceed the budget once.
-- Stages get their number as an argument: `-t` for `whisper-cli`, the third argument for
+- Stages get their number as an argument: `-t` for `whisper-cli`, `-threads` for `ffmpeg`, the third argument for
   `pherb-diarize.py` and `pherb-align.py`. Older copies of these scripts ignore it and use every core.
 - With workers on several hosts, set `threads` to the sum of the hosts and `stage_threads` to the
   share of one.
@@ -160,36 +171,13 @@ neither jobs nor other callbacks. Without a 2xx answer within 10 seconds it trie
 2 min, 10 min, 1 h, 6 h and 24 h, also if the consumer was restarted, and then gives up. Each failure is
 in the log. Retrying a failed job drops a callback about the failure that is still due.
 
-## Pipeline Flow
-
-```
-API POST /jobs → JetStream (pherb.jobs.transcribe)
-  → Consumer dispatches pherb.stage.convert
-    → Worker pulls from pherb-stage-convert, runs ffmpeg, writes .convert.wav
-    → Worker publishes pherb.pipeline.completed {stage: "convert"}
-  → Consumer dispatches pherb.stage.whisper
-    → Worker pulls from pherb-stage-whisper, runs whisper-cli, writes .whisper.json
-    → Worker publishes pherb.pipeline.completed {stage: "whisper"}
-  → Consumer dispatches pherb.stage.pyannote (if diarize=true)
-    → Worker pulls from pherb-stage-pyannote, runs pyannote, writes .pyannote.json
-    → Worker publishes pherb.pipeline.completed {stage: "pyannote"}
-  → Consumer dispatches pherb.stage.align (if align=true)
-    → Worker pulls from pherb-stage-align, runs wav2vec2, writes .align.json
-    → Worker publishes pherb.pipeline.completed {stage: "align"}
-  → Consumer finalizes: merge outputs, format, write result
-  → Consumer dispatches pherb.stage.deliver (if delivery config present)
-    → Worker pulls from pherb-stage-deliver, routes artifact to destination
-    → Worker publishes pherb.pipeline.completed {stage: "deliver"}
-  → Consumer marks job completed
-```
-
 ## Shared Storage
 
 ZFS dataset `models/audio` mounted at `/data/audio` (lz4 compression):
 
 ```
-/data/audio/              — audio input files
-/data/audio/outputs/      — stage outputs + final results
+/data/audio/              uploaded files
+/data/audio/outputs/      stage outputs + final results
 ```
 
 nullfs-mounted into all worker jails (rw) and webdav (rw).
@@ -211,7 +199,7 @@ will not be mounted when the jail starts.
 
 ## Configuration
 
-- **Worker**: `/usr/local/etc/pherb/worker.conf` (per-jail, defines stages)
+- **Worker**: `/usr/local/etc/pherb/worker.conf`, or `worker-NAME.conf` for each of several in a jail
 - **Consumer**: `/usr/local/etc/pherb/settings.ini` (symlinked into libexec)
 - **API**: same settings.ini via Apache in pherb jail
 
@@ -229,11 +217,25 @@ ack_wait = 300
 
 ## RC Services
 
-### Host
+### Workers
 
 ```sh
-service pherb_worker start|stop|restart|status
+service -j ffmpeg pherb_worker start|stop|restart|status
 ```
+
+A worker and its program run as the user `pherb`, who needs write access to `/data/audio/outputs`. Programs
+find their models below the home folder `/var/db/pherb`, such as `/var/db/pherb/.cache/huggingface` for pyannote
+and `/var/db/pherb/.cache/torch` for the alignment. `pherb_worker_user` and `pherb_worker_home` in `rc.conf` change both.
+
+Several workers in one jail need a name and a file each. A long video would otherwise hold up every other job
+at its first stage, because both use FFmpeg:
+
+```sh
+sysrc -j ffmpeg pherb_worker_profiles="convert burn"   # worker-convert.conf and worker-burn.conf
+service -j ffmpeg pherb_worker restart burn
+```
+
+`ps` shows each worker with its stage, such as `pherb-worker: burn`.
 
 ### Pherb Jail
 
@@ -248,7 +250,7 @@ All services monitored via monit (`/usr/local/etc/monit.d/`):
 
 | Config File | Service | PID File |
 |-------------|---------|----------|
-| `pherb-worker.rc` | pherb_worker | `/var/run/pherb_worker/pherb_worker.pid` |
+| `pherb-worker.rc` | pherb_worker | Jails: `/var/run/pherb_worker/pherb_worker.pid`, or `pherb_worker_NAME.pid` with profiles |
 | `pherb-consumer.rc` | pherb_consumer | Jail: `/var/run/pherb_consumer/pherb_consumer.pid` |
 | `nats.rc` | nats | Jail pidfile |
 | `mariadb.rc` | mariadb | Jail pidfile |
@@ -300,10 +302,31 @@ and the workers read another configuration format.
 To go back, stop everything, reinstall the 0.5 packages and restore the old `worker.conf` files.
 0.5 works with the changed database and stream.
 
+## Upgrading from 0.8 to 0.9
+
+1. Wait until no job runs, then stop the API, the consumer and the workers.
+2. Upgrade the packages. They create the user `pherb` in each worker jail.
+3. Move the models of each Python jail. A service that was started by root at boot has them in `/.cache`, one
+   that was started in a root shell in `/root/.cache`:
+   ```sh
+   install -d -o pherb -m 750 /var/db/pherb && mv /.cache /var/db/pherb/.cache && chown -R pherb /var/db/pherb
+   ```
+4. In the `ffmpeg` jail, install the font (`x11-fonts/noto-sans`), copy `worker.conf` to `worker-convert.conf`, write
+   `worker-burn.conf` and set `pherb_worker_profiles`. Change the process files in Monit.
+5. List websites that use the API in `[api] websites`.
+6. Start the consumer, which adds the tables, then the workers and the API.
+
+Unfinished jobs of 0.8 continue at their stage.
+
+To go back, cancel jobs of pipelines other than `transcribe` and wait until no job runs. Stop everything, install the
+old packages, set `pherb_worker_profiles` and the models back, and start again. 0.8 works with the changed database.
+
 ## Tests
 
 The pipeline tests start private NATS, MariaDB, consumer and worker processes, with a script in
 place of the stage commands. They need `nats-server`, `nats`, `mariadbd` and `phpunit`.
+`references.json` holds the results and stage messages of `transcribe` for many options. After an intended change,
+write it anew with `PHERB_RECORD=1` and read the difference.
 
 ```sh
 (cd cmd/pherb-worker && zig build && zig build test)
