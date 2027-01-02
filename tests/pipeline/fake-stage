@@ -37,7 +37,7 @@ slow) sleep "$2" ;;
 progress) echo "progress =  40%" >&2; echo out_time_us=900000; sleep "$2" ;;
 stubborn) trap '' TERM; sleep "$2"; sleep "$2" ;;
 slow-once) [ "$(grep -cx "$stage" "$log")" -gt 1 ] || sleep "$2" ;;
-fail-once) [ "$(grep -cx "$stage" "$log")" -gt 1 ] || exit 1 ;;
+fail-once) [ "$(grep -cx "$stage" "$log")" -gt 1 ] || { sleep "${2:-0}"; exit 1; } ;;
 fail) echo "no luck" >&2; exit 1 ;;
 esac
 case $stage in

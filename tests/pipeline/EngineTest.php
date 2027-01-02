@@ -163,6 +163,60 @@ final class EngineTest extends TestCase
         $this->assertSame([], $this->files($id));
     }
 
+    /** The consumer can stop between storing the message of a stage and recording its number. */
+    public function testStageWithoutRecordedMessageIsCancelled(): void
+    {
+        $id = $this->submit('unsure', 'whisper=slow 30');
+        self::$stack->waitForRun('unsure', 'whisper');
+        $started = microtime(true);
+        self::$stack->stop('consumer', SIGKILL);
+        self::$stack->db->exec("UPDATE job_stages SET seq = NULL WHERE job_id = '{$id}' AND stage = 'whisper'");
+        self::$stack->post("/jobs/{$id}/cancel", []);
+        self::$stack->startConsumer();
+        $this->untilState($id, 'whisper', 'cancelled');
+        $this->assertSame([], $this->files($id));
+        $next = $this->submit('after-unsure', '');
+        $this->assertSame('completed', self::$stack->settle($next, 10)['status']);
+        $this->assertLessThan(Stack::TIME_LIMIT_S - 1, microtime(true) - $started, 'the program is stopped before its time limit');
+        $this->assertSame([1, []], [self::$stack->runs('unsure', 'whisper'), $this->files($id)]);
+    }
+
+    public function testStageWithoutRecordedMessageIsNotRepeated(): void
+    {
+        $id = $this->submit('unsure2', 'whisper=slow 4');
+        self::$stack->waitForRun('unsure2', 'whisper');
+        self::$stack->stop('consumer', SIGKILL);
+        self::$stack->db->exec("UPDATE job_stages SET seq = NULL WHERE job_id = '{$id}' AND stage = 'whisper'");
+        self::$stack->startConsumer();
+        $this->assertSame('completed', self::$stack->settle($id, 15)['status']);
+        $this->assertSame(1, self::$stack->runs('unsure2', 'whisper'));
+    }
+
+    public function testMissingUploadFailsOnlyItsJob(): void
+    {
+        $id = $this->submit('gone', "whisper=slow 2\n" . self::WHISPER, ['pipeline' => 'caption']);
+        self::$stack->waitForRun('gone', 'whisper');
+        rename(self::$stack->dir . '/audio/gone.txt', self::$stack->dir . '/audio/moved');
+        $this->until($id, 'failed');
+        $this->assertStringContainsString('Video file not found', self::$stack->job($id)['error_message']);
+        $next = $this->submit('after-gone', '');
+        $this->assertSame('completed', self::$stack->settle($next, 10)['status']);
+    }
+
+    public function testFilesOfARetriedJobAreRemovedWithoutTheMessage(): void
+    {
+        $id = $this->submit('twice', 'whisper=fail');
+        $this->until($id, 'failed');
+        $this->assertContains('JOB.convert.wav', $this->files($id));
+        self::$stack->stop('consumer');
+        self::$stack->post("/jobs/{$id}/retry", []);
+        self::$stack->post("/jobs/{$id}/cancel", []);
+        self::$stack->nats('stream', 'purge', 'PHERB', '--subject=pherb.jobs.>', '--force');
+        self::$stack->startConsumer();
+        $this->untilState($id, 'whisper', 'cancelled');
+        $this->assertSame([], $this->files($id));
+    }
+
     public function testStubbornProgramKeepsItsPartOfTheBudget(): void
     {
         $id = $this->submit('stubborn', 'whisper=stubborn 30');
@@ -179,9 +233,13 @@ final class EngineTest extends TestCase
     public function testFailureStopsTheOtherStages(): void
     {
         self::$stack->restartConsumer(['PHERB_CPU_THREADS' => '16', 'PHERB_STAGE_THREADS' => '8']);
-        $id = $this->submit('pair', "whisper=fail-once\npyannote=slow-once 60", ['audio' => null, 'diarize' => true]);
+        $id = $this->submit('pair', "whisper=fail-once 2\npyannote=slow-once 60", ['audio' => null, 'diarize' => true]);
+        self::$stack->waitForRun('pair', 'pyannote');
+        self::$stack->db->exec("UPDATE job_stages SET tries = 2 WHERE job_id = '{$id}' AND stage = 'pyannote'");
         $this->until($id, 'failed');
         $this->untilState($id, 'pyannote', 'pending');
+        $tries = self::$stack->db->query("SELECT tries FROM job_stages WHERE job_id = '{$id}' AND stage = 'pyannote'")->fetchColumn();
+        $this->assertSame(0, (int)$tries, 'a retry by the user starts from the beginning');
         $this->assertSame('failed', $this->states($id)['whisper']);
         $this->assertContains('JOB.convert.wav', $this->files($id), 'kept for a retry');
         self::$stack->post("/jobs/{$id}/retry", []);
@@ -233,7 +291,7 @@ final class EngineTest extends TestCase
         $sequence = json_decode(self::$stack->nats('stream', 'info', 'PHERB', '--json'), true)['state']['last_seq'];
         self::$stack->db->exec("UPDATE jobs SET stage_seq = {$sequence}, stage_at = NOW() WHERE id = '{$sent}'");
         $waiting = $insert('waiting', ['status' => 'processing', 'current_stage' => 'whisper']);
-        $failed = $insert('failed', ['status' => 'failed', 'current_stage' => 'whisper', 'error_message' => 'x', 'completed_at' => date('Y-m-d H:i:s')]);
+        $failed = $insert('failed', ['status' => 'failed', 'current_stage' => 'whisper', 'stage_seq' => 1, 'stage_tries' => 2, 'error_message' => 'x', 'completed_at' => date('Y-m-d H:i:s')]);
         $delivering = $insert('delivering', ['status' => 'failed', 'current_stage' => 'deliver', 'error_message' => 'x'], ['diarize' => false, 'delivery' => ['method' => 'noop']]);
         unlink("{$outputs}/{$delivering}.convert.wav");
         file_put_contents("{$outputs}/{$delivering}.json", '{}');

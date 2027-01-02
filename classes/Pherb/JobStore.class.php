@@ -96,7 +96,7 @@ class JobStore
     public function markRetrying(string $id): int
     {
         $stmt = $this->db->prepare(
-            "UPDATE jobs SET status = 'queued', attempt = attempt + 1,
+            "UPDATE jobs SET status = 'queued', attempt = attempt + 1, stage_seq = NULL, stage_at = NULL, stage_tries = 0,
                 error_message = NULL, completed_at = NULL, callback_at = NULL
              WHERE id = :id AND status = 'failed'"
         );

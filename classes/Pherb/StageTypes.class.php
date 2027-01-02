@@ -102,8 +102,9 @@ final class StageTypes
             case 'convert':
                 return ['output_path' => $out['wav'], 'args' => ['-hide_banner', '-y', '-i', $in['media'], '-ar', '16000', '-ac', '1', $out['wav']]];
             case 'extract':
+                // Silence fills the time before a sound that starts later than the picture
                 return ['output_path' => $out['wav'], 'args' => [
-                    '-hide_banner', '-y', '-i', $in['video'], '-map', '0:a:0', '-ar', '16000', '-ac', '1', $out['wav'],
+                    '-hide_banner', '-y', '-i', $in['video'], '-map', '0:a:0', '-af', 'aresample=async=1:first_pts=0', '-ar', '16000', '-ac', '1', $out['wav'],
                     '-map', '0:v:0', '-frames:v', '1', '-update', '1', $out['png'],
                 ]];
             case 'whisper':

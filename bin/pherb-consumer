@@ -198,7 +198,7 @@ class PherbConsumer
 
     /**
      * Let a job continue. A failed stage runs again, and so does one whose output is missing but
-     * needed.
+     * needed. Without a file that the job was given, the job fails.
      */
     private function resumeJob(array $job): void
     {
@@ -226,7 +226,15 @@ class PherbConsumer
                 continue;
             }
             foreach ($pipeline->stages[$id]['in'] ?? [] as [$source, $output]) {
-                if ($source !== 'input' && $stages[$source]['state'] === 'completed' && !is_file($this->outputFile($job, $source, $output))) {
+                if ($source === 'input') {
+                    $file = $this->inputFile($job, $output);
+                    if (!is_file($file)) {
+                        $this->failJob($job, ucfirst($output) . " file not found: {$file}");
+                        return;
+                    }
+                    continue;
+                }
+                if ($stages[$source]['state'] === 'completed' && !is_file($this->outputFile($job, $source, $output))) {
                     $this->logDaemon("[{$job['id']}] The output of stage '{$source}' is gone, running it again");
                     $again($stages[$source]);
                 }
@@ -362,21 +370,36 @@ class PherbConsumer
 
     /**
      * Send a stage to a worker. If that fails, recoverJobs() tries again.
+     *
+     * The stage counts as sent before its message is, so that an interruption leaves a trace.
      */
     private function sendStage(array $job, array &$stage): void
     {
+        if ($stage['state'] !== 'sent' && !$this->stages->change($stage, ['state' => 'sent'])) {
+            return;
+        }
         $name = "{$job['id']}:{$stage['stage']}";
         $this->logDaemon("[{$job['id']}] Dispatching {$stage['stage']} stage");
         $this->stageStartTimes[$name] = microtime(true);
+        $this->publishStage($job, $stage);
+    }
+
+    /**
+     * Store the message of a stage and record its number. JetStream keeps a repeated one only once.
+     *
+     * @return bool False if it is not known whether the message is stored
+     */
+    private function publishStage(array $job, array &$stage): bool
+    {
         [$in, $out] = $this->stageFiles($job, $stage['stage']);
         $threads = $this->budget->threadsFor($stage['uses'], $job['options'] ?? []);
         try {
             $sequence = $this->dispatcher->send($stage, StageTypes::request($stage['uses'], $job, $in, $out, $threads, $this->modelsPath));
         } catch (\Throwable $e) {
             $this->logDaemon("[{$job['id']}] Dispatching {$stage['stage']} failed, will try again: " . $e->getMessage());
-            return;
+            return false;
         }
-        $this->stages->change($stage, ['state' => 'sent', 'seq' => $sequence]);
+        return $this->stages->change($stage, ['seq' => $sequence]);
     }
 
     private function inputFile(array $job, string $input): string
@@ -434,11 +457,10 @@ class PherbConsumer
             return;
         }
         $this->recordActivity();
-        $stage['seq'] ??= null;
         $completed = ($event['status'] ?? '') === 'completed';
 
         if ($stage['state'] === 'stopping') {
-            $this->endStop($job, $stage, $completed);
+            $this->endStop($job, $stage, $completed, $sequence);
         } elseif ($completed) {
             $this->logDaemon("[{$jobId}] Stage '{$stage['stage']}' completed");
             $this->finishStage($job, $stage, $sequence);
@@ -565,36 +587,51 @@ class PherbConsumer
     {
         $this->budgetChanged = true;
         $this->callbacksDue = true;
-        $states = null;
         foreach ($this->stages->of($job['id']) as $stage) {
-            if (in_array($stage['state'], ['ready', 'retrying'], true) || ($job['status'] === 'cancelled' && $stage['state'] === 'pending')) {
+            $idle = $job['status'] === 'cancelled' ? ['ready', 'retrying', 'pending', 'failed'] : ['ready', 'retrying'];
+            if (in_array($stage['state'], $idle, true)) {
                 $this->endStop($job, $stage, false);
             } elseif ($stage['state'] === 'sent' || $stage['state'] === 'stopping') {
-                $this->stages->change($stage, ['state' => 'stopping']);
-                // Once the message is gone, no worker starts with it. One that has it is told to stop.
-                $this->stream->remove((int)$stage['seq']);
-                $this->stream->tell(JetStream::STOP, ['stage_seq' => (int)$stage['seq']]);
-                $states ??= $this->stream->consumerStates();
-                if (!JetStream::isTaken($states, PipelineDispatcher::subject($stage['uses']), (int)$stage['seq'])) {
-                    $this->endStop($job, $stage, false);
-                }
+                $this->stopStage($job, $stage);
             }
         }
         $this->removeFilesOfCancelledJob($job);
     }
 
     /**
-     * Record that no worker runs a stage of an ended job any more.
+     * Stop a stage that a worker may have.
      */
-    private function endStop(array $job, array $stage, bool $completed): void
+    private function stopStage(array $job, array $stage): void
     {
-        $ended = ['seq' => null, 'progress' => null, 'ended_seq' => $stage['seq'] ?? $stage['ended_seq']];
+        $this->stages->change($stage, ['state' => 'stopping']);
+        // Without its number, the message may or may not be stored. Sending it again tells the number.
+        if ($stage['seq'] === null && !$this->publishStage($job, $stage)) {
+            return;
+        }
+        $sequence = (int)$stage['seq'];
+        // Once the message is gone, no worker starts with it. One that has it is told to stop.
+        $this->stream->remove($sequence);
+        $this->stream->tell(JetStream::STOP, ['stage_seq' => $sequence]);
+        if (!JetStream::isTaken($this->stream->consumerStates(), PipelineDispatcher::subject($stage['uses']), $sequence)) {
+            $this->endStop($job, $stage, false);
+        }
+    }
+
+    /**
+     * Record that no worker runs a stage of an ended job any more.
+     *
+     * @param int|null $sequence The message whose end this is, if the stage does not name it
+     */
+    private function endStop(array $job, array $stage, bool $completed, ?int $sequence = null): void
+    {
+        $sequence = $stage['seq'] ?? $sequence;
+        $ended = ['seq' => null, 'progress' => null, 'ended_seq' => $sequence ?? $stage['ended_seq']];
         if ($job['status'] === 'cancelled') {
             $this->stages->change($stage, ['state' => 'cancelled'] + $ended);
         } elseif ($completed) {
-            $this->finishStage($job, $stage, (int)$stage['seq']);
+            $this->finishStage($job, $stage, $sequence === null ? null : (int)$sequence);
         } else {
-            $this->stages->change($stage, ['state' => 'pending', 'attempt' => $stage['attempt'] + 1] + $ended);
+            $this->stages->change($stage, ['state' => 'pending', 'attempt' => $stage['attempt'] + 1, 'tries' => 0] + $ended);
         }
         $this->budgetChanged = true;
         if ($job['status'] === 'processing') {
@@ -666,7 +703,9 @@ class PherbConsumer
             $type = StageTypes::get($stage['uses']);
             $subject = PipelineDispatcher::subject($stage['uses']);
             $sequence = (int)$stage['seq'];
-            if (in_array($stage['job_status'], ['failed', 'cancelled'], true)) {
+            if ($stage['state'] === 'stopping' && $stage['seq'] === null) {
+                $this->stopStage($this->jobStore->get($stage['job_id']), $stage);
+            } elseif (in_array($stage['job_status'], ['failed', 'cancelled'], true)) {
                 if ($stage['state'] === 'stopping' && JetStream::isSettled($states, $subject, $sequence)) {
                     $lost[] = $stage;
                 } else {
@@ -679,6 +718,8 @@ class PherbConsumer
                 } elseif (!($type['heavy'] ?? false)) {
                     $this->sendStage($this->jobStore->get($stage['job_id']), $stage);
                 }
+            } elseif ($stage['seq'] === null) {
+                $this->sendStage($this->jobStore->get($stage['job_id']), $stage);
             } elseif (JetStream::isSettled($states, $subject, $sequence)) {
                 $lost[] = $stage;
             } elseif (!JetStream::isTaken($states, $subject, $sequence)) {

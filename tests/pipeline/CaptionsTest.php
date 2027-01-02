@@ -1,6 +1,7 @@
 <?php
 use Pherb\Captions;
 use Pherb\OutputFormatter;
+use Pherb\StageTypes;
 use PHPUnit\Framework\TestCase;
 
 require_once dirname(__DIR__, 2) . '/system/autoload.inc.php';
@@ -29,6 +30,27 @@ final class CaptionsTest extends TestCase
             $entries[] = [...explode(' --> ', array_shift($lines)), ...$lines];
         }
         return $entries;
+    }
+
+    /** Captions are early if the time before the sound is lost. */
+    public function testSoundKeepsItsPlaceInTheVideo(): void
+    {
+        if (!shell_exec('command -v ffmpeg')) {
+            $this->markTestSkipped('needs ffmpeg');
+        }
+        $base = sys_get_temp_dir() . '/pherb-late-' . getmypid();
+        $files = ["{$base}.mkv", "{$base}.wav", "{$base}.png"];
+        try {
+            exec("ffmpeg -v error -y -f lavfi -i color=size=64x64:rate=5:duration=3 -itsoffset 2 -f lavfi -i sine=duration=1 -map 0 -map 1 {$files[0]} 2>&1", $output, $status);
+            $this->assertSame(0, $status, implode("\n", $output));
+            $request = StageTypes::request('extract', ['id' => 'x'], ['video' => $files[0]], ['wav' => $files[1], 'png' => $files[2]], 1, '');
+            exec('ffmpeg ' . implode(' ', array_map(escapeshellarg(...), $request['args'])) . ' 2>&1', $output, $status);
+            $this->assertSame(0, $status, implode("\n", $output));
+            $this->assertEqualsWithDelta(3 * 16000 * 2, filesize($files[1]), 5000, 'two seconds of silence and one of sound');
+            $this->assertSame("\x89PNG", file_get_contents($files[2], length: 4));
+        } finally {
+            array_map(fn ($file) => @unlink($file), $files);
+        }
     }
 
     public function testCaptionsAreShortAndKeepEveryWord(): void

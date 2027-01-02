@@ -6,7 +6,8 @@ namespace Pherb;
  *
  *   pending    Waits for the stages it gets files from
  *   ready      Can run. A heavy stage waits here for the CPU budget.
- *   sent       A worker has or gets the message with the number "seq"
+ *   sent       A worker has or gets the message with the number "seq". Without a number, it is not
+ *              known whether the message was stored.
  *   retrying   Failed, and is tried again at retry_at
  *   completed, skipped, failed, cancelled
  *   stopping   The job has ended, but a worker may still run the stage
@@ -114,8 +115,9 @@ class StageStore
             if ($sequence !== null && $row['seq'] !== null && (int)$row['seq'] === $sequence) {
                 return $row;
             }
-            $open = $row['state'] === 'ready' && ($sequence === null || $sequence > (int)$row['ended_seq']);
-            if (StageTypes::worker($row['uses']) === $type && ($open || ($sequence === null && $row['state'] === 'sent'))) {
+            $open = in_array($row['state'], ['sent', 'stopping'], true)
+                && ($sequence === null || ($row['seq'] === null && $sequence > (int)$row['ended_seq']));
+            if (StageTypes::worker($row['uses']) === $type && $open) {
                 $waiting[] = $row;
             }
         }
@@ -147,8 +149,8 @@ class StageStore
     }
 
     /**
-     * The stages that wait for a worker or for being sent. One that was sent is listed only after
-     * $graceSeconds.
+     * The stages that wait for a worker or for being sent, and those left over from cancelled jobs.
+     * One whose message is known to be stored is listed only after $graceSeconds.
      *
      * @return list<array> Stages with the status of their job as "job_status"
      */
@@ -156,8 +158,10 @@ class StageStore
     {
         return $this->query(
             "SELECT s.*, j.status AS job_status FROM job_stages s JOIN jobs j ON j.id = s.job_id
-             WHERE s.state IN ('ready', 'stopping') OR (s.state = 'sent' AND s.since <= DATE_SUB(NOW(), INTERVAL ? SECOND))
+             WHERE s.state IN ('ready', 'stopping')
+                OR (s.state = 'sent' AND (s.seq IS NULL OR s.since <= DATE_SUB(NOW(), INTERVAL ? SECOND)))
                 OR (s.state IN ('sent', 'retrying') AND j.status IN ('failed', 'cancelled'))
+                OR (s.state IN ('pending', 'failed') AND j.status = 'cancelled')
              ORDER BY j.created_at, j.id, s.position",
             [$graceSeconds]
         );
