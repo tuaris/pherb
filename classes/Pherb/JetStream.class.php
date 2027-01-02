@@ -20,6 +20,9 @@ class JetStream
 
     /** Days the stream keeps a message. A stage nobody took by then fails its job. */
     private const MAX_AGE_DAYS = 30;
+    /** Messages that are not stored: a request to end a stage, and how far a stage is. */
+    public const STOP = 'pherb.control.stop';
+    public const PROGRESS = 'pherb.control.progress';
     /** Seconds the server keeps a pull request open. */
     private const PULL_EXPIRES = 5;
     /** Seconds to wait for a reply. Longer than a pull, which is silent while it waits. */
@@ -29,6 +32,9 @@ class JetStream
 
     private const ERROR_CONSUMER_NOT_FOUND = 10014;
     private const ERROR_STREAM_NOT_FOUND = 10059;
+    private const ERROR_MESSAGE_NOT_FOUND = [10037, 10043, 10057];
+
+    private ?Queue $progress = null;
 
     /** @var array<string, array{queue: Queue, batch: int, open: int, deadline: float}> by consumer */
     private array $pulls = [];
@@ -91,6 +97,44 @@ class JetStream
             throw new \RuntimeException("Message to {$subject} was not stored: {$reason}");
         }
         return $sequence;
+    }
+
+    /** Send a message to whoever listens now. It is not stored and can get lost. */
+    public function tell(string $subject, array $message): void
+    {
+        $this->client->publish($subject, json_encode($message, JSON_THROW_ON_ERROR));
+    }
+
+    /** Remove a message from the stream, so that it is not delivered again. */
+    public function remove(int $sequence): void
+    {
+        try {
+            $this->client->api('STREAM.MSG.DELETE.' . self::STREAM, ['seq' => $sequence, 'no_erase' => true]);
+        } catch (\Exception $e) {
+            if (!in_array($e->getCode(), self::ERROR_MESSAGE_NOT_FOUND, true)) {
+                throw $e;
+            }
+        }
+    }
+
+    /** Start to listen to what workers say about the progress of their stages. */
+    public function listenToProgress(): void
+    {
+        $this->progress = $this->client->subscribe(self::PROGRESS);
+        $this->progress->setTimeout(0);
+    }
+
+    /** What receive() has heard about the progress of stages: the last message about each one. */
+    public function takeProgress(): array
+    {
+        $reports = [];
+        foreach ($this->progress?->fetchAll() ?? [] as $message) {
+            $report = json_decode($message->payload->body, true);
+            if (is_string($report['job_id'] ?? null) && is_int($report['stage_seq'] ?? null) && is_int($report['progress'] ?? null)) {
+                $reports[$report['stage_seq']] = $report;
+            }
+        }
+        return $reports;
     }
 
     /** Create the stream if needed, let it capture all Pherb subjects and limit the age of its messages. */

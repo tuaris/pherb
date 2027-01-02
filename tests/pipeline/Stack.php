@@ -203,7 +203,7 @@ final class Stack
     /** Make the next try of a failed stage due now. */
     public function hastenRetry(string $id): void
     {
-        $this->db->prepare('UPDATE jobs SET retry_at = NOW() WHERE id = ? AND retry_at IS NOT NULL')->execute([$id]);
+        $this->db->prepare('UPDATE job_stages SET retry_at = NOW() WHERE job_id = ? AND retry_at IS NOT NULL')->execute([$id]);
     }
 
     /** The processes of this stack's consumer that are sending a callback or telemetry. */
@@ -297,10 +297,11 @@ final class Stack
         file_put_contents("{$this->dir}/audio/{$name}.txt", "log={$this->dir}/{$name}.runs\n{$behavior}\n");
     }
 
-    /** The record of a job, or an empty array if there is none. */
+    /** The record of a job with the state of its current stage, or an empty array if there is none. */
     public function job(string $id): array
     {
-        $statement = $this->db->prepare('SELECT * FROM jobs WHERE id = ?');
+        $statement = $this->db->prepare('SELECT j.*, s.state AS stage_state, s.seq AS stage_seq, s.tries AS stage_tries, s.progress
+            FROM jobs j LEFT JOIN job_stages s ON s.job_id = j.id AND s.stage = j.current_stage WHERE j.id = ?');
         $statement->execute([$id]);
         return $statement->fetch() ?: [];
     }
@@ -311,7 +312,7 @@ final class Stack
         $deadline = microtime(true) + $seconds;
         do {
             $job = $this->job($id);
-            if (in_array($job['status'], ['completed', 'failed'], true)) break;
+            if (in_array($job['status'], ['completed', 'failed', 'cancelled'], true)) break;
             usleep(50_000);
         } while (microtime(true) < $deadline);
         return $job;

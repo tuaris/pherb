@@ -9,9 +9,6 @@ namespace Pherb;
  */
 final class CpuBudget
 {
-    /** The stages that use many threads for a long time. */
-    public const STAGES = ['whisper', 'pyannote', 'align'];
-
     public const DEFAULT_THREADS = 8;
 
     public readonly int $threads;
@@ -28,39 +25,39 @@ final class CpuBudget
     }
 
     /** The threads a stage gets. A job can name another number for Whisper, up to the whole budget. */
-    public function threadsFor(string $stage, array $options): int
+    public function threadsFor(string $type, array $options): int
     {
-        $wanted = $stage === 'whisper' ? ($options['threads'] ?? null) : null;
+        $wanted = $type === 'whisper' ? ($options['threads'] ?? null) : null;
         return is_numeric($wanted) ? min(max(1, (int)$wanted), $this->threads) : $this->stageThreads;
     }
 
     /**
-     * The jobs whose stage can be sent now.
+     * The stages that can be sent now.
      *
      * The order decides who is next. A stage that does not fit is not overtaken by a smaller
      * one behind it, so it cannot wait forever.
      *
-     * @param array $jobs    Jobs in a heavy stage in order, see JobStore::listInStages()
-     * @param array $untaken IDs of jobs whose message no worker has taken, which use no CPU
+     * @param array $stages  Heavy stages in order, see StageStore::listForBudget()
+     * @param array $untaken Messages that no worker has taken, which use no CPU, by sequence
      */
-    public function admit(array $jobs, array $untaken = []): array
+    public function admit(array $stages, array $untaken = []): array
     {
         $free = $this->threads;
         $waiting = [];
-        foreach ($jobs as $job) {
-            if ($job['stage_seq'] === null) {
-                $waiting[] = $job;
-            } elseif (!in_array($job['id'], $untaken, true)) {
-                $free -= $this->threadsFor($job['current_stage'], $job['options']);
+        foreach ($stages as $stage) {
+            if ($stage['state'] === 'ready') {
+                $waiting[] = $stage;
+            } elseif (!isset($untaken[$stage['seq']])) {
+                $free -= $this->threadsFor($stage['uses'], $stage['options']);
             }
         }
         $admitted = [];
-        foreach ($waiting as $job) {
-            $free -= $this->threadsFor($job['current_stage'], $job['options']);
+        foreach ($waiting as $stage) {
+            $free -= $this->threadsFor($stage['uses'], $stage['options']);
             if ($free < 0) {
                 break;
             }
-            $admitted[] = $job;
+            $admitted[] = $stage;
         }
         return $admitted;
     }

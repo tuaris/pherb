@@ -173,7 +173,7 @@ $api->post('/jobs', function($req, $res) use ($jobStore, $natsHost, $natsPort, $
 
     // Create job record
     $jobId = JobStore::generateId();
-    $job = $jobStore->create($jobId, $audioFile, $options, $callbackUrl);
+    $job = $jobStore->create($jobId, 'transcribe', ['audio' => $audioFile], $options, $callbackUrl);
 
     $published = pherb_publish_job($natsHost, (int)$natsPort, $jobStore->get($jobId));
 

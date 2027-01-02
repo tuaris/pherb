@@ -1,0 +1,14 @@
+{
+  "title": "Transcript",
+  "description": "Turns speech into text, on request with speakers and exact word times.",
+  "inputs": { "audio": "media" },
+  "stages": [
+    { "id": "convert", "uses": "convert", "in": { "media": "input.audio" } },
+    { "id": "whisper", "uses": "whisper", "in": { "audio": "convert.wav" } },
+    { "id": "pyannote", "uses": "pyannote", "in": { "audio": "convert.wav" }, "if": { "option": "diarize", "default": true } },
+    { "id": "align", "uses": "align", "in": { "audio": "convert.wav", "transcript": "whisper.json" }, "if": { "option": "align" } },
+    { "id": "finalize", "uses": "transcript", "in": { "transcript": "whisper.json", "speakers": "pyannote.json", "words": "align.json" } },
+    { "id": "deliver", "uses": "deliver", "in": { "result": "finalize.result" }, "if": { "option": "delivery" } }
+  ],
+  "results": ["finalize.result"]
+}

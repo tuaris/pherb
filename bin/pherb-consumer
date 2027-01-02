@@ -1,10 +1,9 @@
 #!/usr/local/bin/php
 <?php
 /**
- * Pherb — NATS JetStream Consumer Daemon
+ * Pherb: NATS JetStream consumer daemon
  *
- * Long-running process that consumes transcription jobs from NATS JetStream,
- * orchestrates whisper/pyannote/wav2vec2 services, and stores results.
+ * Runs the jobs of all pipelines: sends their stages to the workers and stores the results.
  *
  * @author Daniel Morante
  * @copyright 2026 The Daniel Morante Company, Inc.
@@ -23,26 +22,25 @@ use Pherb\JetStream;
 use Pherb\JobLimits;
 use Pherb\JobOptions;
 use Pherb\JobStore;
+use Pherb\Pipeline;
 use Pherb\PipelineDispatcher;
+use Pherb\StageStore;
+use Pherb\StageTypes;
 use Pherb\TelemetrySender;
-use Pherb\TranscriptMerger;
-use Pherb\OutputFormatter;
-use Pherb\WhisperOutput;
 
 /**
  * Pherb Job Consumer
  *
- * The jobs table is the record of every job. It names the current stage and the stream
- * sequence of the stage message the job waits for:
+ * A stage starts once the stages it gets files from have ended. The database has the state of every
+ * stage, see StageStore:
  *
- * - A stage is recorded before its message is sent, so an interrupted dispatch is visible
- *   as a stage without a sequence and is sent again.
- * - A heavy stage stays without a sequence until the CPU budget has room for it.
+ * - A stage is recorded as ready before its message is sent, so an interrupted dispatch is visible
+ *   and is sent again. A heavy stage stays ready until the CPU budget has room for it.
  * - A failed stage is tried again at its retry_at, a few times, before the job fails.
- * - Workers store the event about a stage before they acknowledge its message. A stage
- *   message that is settled while no event is left to handle has therefore been lost.
+ * - Workers store the event about a stage before they acknowledge its message. A stage message that
+ *   is settled while no event is left to handle has therefore been lost.
  *
- * recoverJobs() applies both rules regularly, so every job ends as completed or failed.
+ * recoverJobs() applies these rules regularly, so every job ends as completed, failed or cancelled.
  *
  * A job that ends with a callback address has a callback due. It is sent by another process and
  * tried again until the address accepts it or CALLBACK_RETRY_DELAYS ends.
@@ -58,27 +56,20 @@ class PherbConsumer
     /** Seconds from each try of a callback to the next. Longer than a try can take. */
     private const CALLBACK_RETRY_DELAYS = [30, 120, 600, 3600, 21600, 86400];
 
-    /** Stages sent to workers, with the suffix of the output file each one writes. */
-    private const STAGE_OUTPUTS = [
-        'convert' => 'convert.wav',
-        'whisper' => 'whisper.json',
-        'pyannote' => 'pyannote.json',
-        'align' => 'align.json',
-    ];
-
     private ?JetStream $stream = null;
     private JobStore $jobStore;
+    private StageStore $stages;
+    /** @var array<string, Pipeline> by name */
+    private array $pipelines;
     private PipelineDispatcher $dispatcher;
     private CpuBudget $budget;
     /** Whether a heavy stage may have begun to wait, or the CPU budget may have room again */
     private bool $budgetChanged = true;
-    /** @var string[] Jobs in a heavy stage that no worker has taken for a while */
-    private array $untakenJobs = [];
+    /** @var array<int, true> Messages that no worker has taken for a while, by sequence */
+    private array $untaken = [];
     private CallbackSender $callbacks;
     /** Whether a callback may be due */
     private bool $callbacksDue = false;
-    private TranscriptMerger $merger;
-    private OutputFormatter $formatter;
     private string $audioBasePath;
     private string $outputPath;
     private string $natsHost;
@@ -129,6 +120,7 @@ class PherbConsumer
         $this->retryDelay = max(1, (int)(getenv('PHERB_RETRY_DELAY') ?: ($settings ? $settings->getInt('recovery', 'retry_delay', 30) : 30)));
 
         $this->modelsPath = JobLimits::modelsPath($settings);
+        $this->pipelines = Pipeline::loadAll(APPLICATION_ROOT . 'pipelines');
 
         // Threads for the heavy stages
         $threads = (int)(getenv('PHERB_CPU_THREADS') ?: ($settings ? $settings->getInt('cpu', 'threads', CpuBudget::DEFAULT_THREADS) : CpuBudget::DEFAULT_THREADS));
@@ -138,8 +130,6 @@ class PherbConsumer
         // Initialize service clients
         $this->dispatcher = new PipelineDispatcher($this->natsHost, $this->natsPort);
         $this->callbacks = new CallbackSender(__FILE__);
-        $this->merger = new TranscriptMerger();
-        $this->formatter = new OutputFormatter();
 
         // Initialize daemon behavior
         $this->initDaemon([
@@ -166,139 +156,188 @@ class PherbConsumer
     }
 
     /**
-     * Start a queued job, or resume it if an earlier attempt got further.
+     * Start a queued job. One that failed before continues where it got to.
      */
     private function startJob(string $jobId): void
     {
-        if ($this->jobStore->markProcessing($jobId) === 0) {
-            $this->logDaemon("[{$jobId}] Skipping: not in queued state");
+        $queued = $this->jobStore->markProcessing($jobId) > 0;
+        $job = $this->jobStore->get($jobId);
+        if (!$queued) {
+            if (($job['status'] ?? '') === 'cancelled') {
+                $this->stopStages($job);
+            } else {
+                $this->logDaemon("[{$jobId}] Skipping: not in queued state");
+            }
             return;
         }
-        $job = $this->jobStore->get($jobId);
         $this->recordActivity();
 
-        $audioFile = $this->audioFile($job);
-        if (!file_exists($audioFile)) {
-            $this->failJob($job, "Audio file not found: {$audioFile}");
+        $pipeline = $this->pipelines[$job['pipeline']] ?? null;
+        if ($pipeline === null) {
+            $this->failJob($job, "Unknown pipeline: {$job['pipeline']}");
             return;
+        }
+        foreach (array_keys($pipeline->inputs) as $input) {
+            $file = $this->inputFile($job, $input);
+            if (!is_file($file)) {
+                $this->failJob($job, ucfirst($input) . " file not found: {$file}");
+                return;
+            }
         }
 
         $this->stageStartTimes["{$jobId}:pipeline"] = microtime(true);
-        $stage = $this->resumeStage($job);
+        $this->resumeJob($job);
         $this->otlpEmit('Pipeline started', EnchiladaOTLP::SEVERITY_INFO, [
             'job.id' => $jobId,
+            'job.pipeline' => $job['pipeline'],
             'job.audio_path' => $job['audio_path'],
-            'job.stage' => $stage,
+            'job.stage' => $this->jobStore->get($jobId)['current_stage'] ?? '',
             'job.event' => 'pipeline.started',
         ]);
-
-        $this->removeOutputsFrom($job, $stage);
-        $this->enterStage($job, $stage);
     }
 
     /**
-     * Remove the outputs of a stage and those after it. What a stage wrote before it runs again
-     * must not be mistaken for its new output.
-     */
-    private function removeOutputsFrom(array $job, string $stage): void
-    {
-        $plan = $this->plan($job);
-        foreach (array_slice($plan, (int)array_search($stage, $plan, true)) as $pending) {
-            if (isset(self::STAGE_OUTPUTS[$pending])) {
-                @unlink($this->stageOutput($job['id'], $pending));
-            }
-        }
-    }
-
-    /**
-     * The stages of a job in order. All but 'finalize' run on a worker.
-     */
-    private function plan(array $job): array
-    {
-        $options = $job['options'] ?? [];
-        return array_keys(array_filter([
-            'convert' => true,
-            'whisper' => true,
-            'pyannote' => (bool)($options['diarize'] ?? true),
-            'align' => (bool)($options['align'] ?? false),
-            'finalize' => true,
-            'deliver' => is_array($options['delivery'] ?? null) && !empty($options['delivery']['method']),
-        ]));
-    }
-
-    /**
-     * The stage a job continues with: the one it last entered, or an earlier one whose
-     * output is missing.
-     */
-    private function resumeStage(array $job): string
-    {
-        $current = $this->currentStage($job);
-        if ($current === 'deliver' && is_file($job['result_path'] ?? '')) {
-            return $current;
-        }
-        $plan = $this->plan($job);
-        if (!in_array($current, $plan, true)) {
-            return $plan[0];
-        }
-        foreach ($plan as $stage) {
-            if ($stage === $current) {
-                break;
-            }
-            if (!is_file($this->stageOutput($job['id'], $stage))) {
-                break;
-            }
-        }
-        return $stage;
-    }
-
-    /**
-     * Let a job that was interrupted or lost an output continue, see resumeStage().
+     * Let a job continue. A failed stage runs again, and so does one whose output is missing but
+     * needed.
      */
     private function resumeJob(array $job): void
     {
-        $current = $this->currentStage($job);
-        $stage = $this->resumeStage($job);
-        $this->logDaemon("[{$job['id']}] Resuming the job at stage '{$stage}'");
-        if ($current !== null && $stage !== $current) {
-            $this->jobStore->beginAttempt($job['id']);
-            $job = $this->jobStore->get($job['id']);
+        $pipeline = $this->pipelines[$job['pipeline']] ?? null;
+        if ($pipeline === null) {
+            $this->failJob($job, "Unknown pipeline: {$job['pipeline']}");
+            return;
         }
-        $this->enterStage($job, $stage);
+        $stages = $this->stages->of($job['id']);
+        if (!$stages) {
+            $this->planStages($job, $pipeline);
+            $stages = $this->stages->of($job['id']);
+        }
+        $again = fn (array &$stage) => $this->stages->change($stage,
+            ['state' => 'pending', 'attempt' => $stage['attempt'] + 1, 'tries' => 0, 'seq' => null, 'progress' => null, 'error' => null]);
+        foreach ($stages as &$stage) {
+            if ($stage['state'] === 'failed') {
+                $again($stage);
+            }
+        }
+        unset($stage);
+        // From the last stage to the first, because repeating a stage can need the output of an earlier one
+        foreach (array_reverse(array_keys($stages)) as $id) {
+            if (!in_array($stages[$id]['state'], ['pending', 'ready'], true)) {
+                continue;
+            }
+            foreach ($pipeline->stages[$id]['in'] ?? [] as [$source, $output]) {
+                if ($source !== 'input' && $stages[$source]['state'] === 'completed' && !is_file($this->outputFile($job, $source, $output))) {
+                    $this->logDaemon("[{$job['id']}] The output of stage '{$source}' is gone, running it again");
+                    $again($stages[$source]);
+                }
+                if ($stages[$id]['state'] === 'ready' && !$this->isFinished($stages[$source] ?? null)) {
+                    $again($stages[$id]);
+                }
+            }
+        }
+        $this->advance($job);
     }
 
     /**
-     * The recorded stage of a job. Versions before 0.8 recorded 'align' as 'alignment'.
-     */
-    private function currentStage(array $job): ?string
-    {
-        return $job['current_stage'] === 'alignment' ? 'align' : $job['current_stage'];
-    }
-
-    private function audioFile(array $job): string
-    {
-        return $this->audioBasePath . '/' . ltrim($job['audio_path'], '/');
-    }
-
-    private function stageOutput(string $jobId, string $stage): string
-    {
-        return $this->outputPath . "/{$jobId}." . (self::STAGE_OUTPUTS[$stage] ?? $stage);
-    }
-
-    /**
-     * Record that a job enters a stage, then send it to a worker or finalize the job here.
+     * Record the stages of a job, all of them waiting except for those its options leave out.
      *
-     * A heavy stage is only recorded. sendHeavyStages() sends it when there is room.
+     * A job that version 0.8 worked on keeps the stages it has finished.
      */
-    private function enterStage(array $job, string $stage): void
+    private function planStages(array $job, Pipeline $pipeline): void
     {
-        $jobId = $job['id'];
-        $this->jobStore->beginStage($jobId, $stage);
+        $current = $job['current_stage'] === 'alignment' ? 'align' : $job['current_stage'];
+        $order = array_keys($pipeline->stages);
+        $reached = array_search($current, $order, true);
+        $rows = [];
+        foreach ($order as $position => $id) {
+            $uses = $pipeline->stages[$id]['uses'];
+            $row = ['stage' => $id, 'uses' => $uses, 'state' => 'pending', 'attempt' => (int)$job['attempt'], 'seq' => null];
+            if (!$pipeline->runs($id, $job['options'] ?? [])) {
+                $row['state'] = 'skipped';
+            } elseif ($reached !== false && $position < $reached) {
+                $files = array_map(fn ($output) => $this->outputFile($job, $id, $output), array_keys(StageTypes::get($uses)['out']));
+                // Outputs are missing if the job had its result and was being delivered
+                $done = $current === 'deliver' ? is_file($job['result_path'] ?? '') : $files === array_filter($files, 'is_file');
+                $row['state'] = $done ? 'completed' : 'pending';
+            } elseif ($position === $reached && $job['stage_seq'] !== null) {
+                $row = ['state' => 'sent', 'seq' => (int)$job['stage_seq']] + $row;
+            }
+            $rows[] = $row;
+        }
+        $this->stages->create($job['id'], $rows);
+    }
+
+    private function isFinished(?array $stage): bool
+    {
+        return $stage === null || in_array($stage['state'], ['completed', 'skipped'], true);
+    }
+
+    /**
+     * Start every stage of a job whose inputs are there. Complete the job after the last one.
+     */
+    private function advance(array $job): void
+    {
+        $pipeline = $this->pipelines[$job['pipeline']];
+        do {
+            $stages = $this->stages->of($job['id']);
+            $again = false;
+            foreach ($stages as $id => $stage) {
+                $sources = array_map(fn ($source) => $stages[$source], $pipeline->sources($id));
+                if ($stage['state'] !== 'pending' || $sources !== array_filter($sources, $this->isFinished(...))) {
+                    continue;
+                }
+                if (!$this->enterStage($job, $stage)) {
+                    return;
+                }
+                $again = $again || $stage['state'] === 'completed';
+            }
+        } while ($again);
+        if ($stages === array_filter($stages, $this->isFinished(...))) {
+            $this->completeJob($job);
+        }
+    }
+
+    /**
+     * Run a stage here or send it to a worker. A heavy one is sent by sendHeavyStages() when there is
+     * room for it.
+     *
+     * @param array $stage It gets its new state
+     * @return bool False if the job failed
+     */
+    private function enterStage(array $job, array &$stage): bool
+    {
+        $type = StageTypes::get($stage['uses']);
+        // What an earlier run wrote must not be taken for the new output
+        foreach (array_keys($type['out']) as $output) {
+            @unlink($this->outputFile($job, $stage['stage'], $output));
+        }
+        if (!$this->stages->change($stage, ['state' => 'ready', 'seq' => null, 'progress' => null, 'error' => null])) {
+            return true;
+        }
         $this->budgetChanged = true;
-        if ($stage === 'finalize') {
-            $this->finalizeJob($job);
-        } elseif (!in_array($stage, CpuBudget::STAGES, true)) {
+        if ($type['here'] ?? false) {
+            return $this->runStage($job, $stage);
+        }
+        if (!($type['heavy'] ?? false)) {
             $this->sendStage($job, $stage);
         }
+        return true;
+    }
+
+    private function runStage(array $job, array &$stage): bool
+    {
+        $this->logDaemon("[{$job['id']}] Running stage '{$stage['stage']}'");
+        $this->stageStartTimes["{$job['id']}:{$stage['stage']}"] = microtime(true);
+        [$in, $out] = $this->stageFiles($job, $stage['stage']);
+        try {
+            $attributes = StageTypes::run($stage['uses'], $job, $in, $out);
+        } catch (\RuntimeException $e) {
+            $this->failJob($job, $e->getMessage(), $stage);
+            return false;
+        }
+        $this->resultAttributes[$job['id']] = $attributes + ($this->resultAttributes[$job['id']] ?? []);
+        $this->finishStage($job, $stage);
+        return true;
     }
 
     /**
@@ -308,10 +347,12 @@ class PherbConsumer
     {
         while ($this->budgetChanged) {
             $this->budgetChanged = false;
-            foreach ($this->budget->admit($this->jobStore->listInStages(CpuBudget::STAGES), $this->untakenJobs) as $row) {
-                $job = $this->jobStore->get($row['id']);
-                if ($this->resumeStage($job) === $row['current_stage']) {
-                    $this->sendStage($job, $row['current_stage']);
+            foreach ($this->budget->admit($this->stages->listForBudget(StageTypes::heavy()), $this->untaken) as $stage) {
+                $job = $this->jobStore->get($stage['job_id']);
+                $files = array_map(fn ($source) => $source[0] === 'input' ? $this->inputFile($job, $source[1]) : $this->outputFile($job, ...$source),
+                    $this->pipelines[$job['pipeline']]->stages[$stage['stage']]['in']);
+                if ($files === array_filter($files, 'is_file')) {
+                    $this->sendStage($job, $stage);
                 } else {
                     $this->resumeJob($job);
                 }
@@ -320,125 +361,143 @@ class PherbConsumer
     }
 
     /**
-     * Send the recorded stage of a job to a worker. If that fails, recoverJobs() tries again.
+     * Send a stage to a worker. If that fails, recoverJobs() tries again.
      */
-    private function sendStage(array $job, string $stage): void
+    private function sendStage(array $job, array &$stage): void
     {
-        $jobId = $job['id'];
-        $this->logDaemon("[{$jobId}] Dispatching {$stage} stage");
-        $this->stageStartTimes["{$jobId}:{$stage}"] = microtime(true);
+        $name = "{$job['id']}:{$stage['stage']}";
+        $this->logDaemon("[{$job['id']}] Dispatching {$stage['stage']} stage");
+        $this->stageStartTimes[$name] = microtime(true);
+        [$in, $out] = $this->stageFiles($job, $stage['stage']);
+        $threads = $this->budget->threadsFor($stage['uses'], $job['options'] ?? []);
         try {
-            $sequence = $this->dispatchStage($job, $stage);
+            $sequence = $this->dispatcher->send($stage, StageTypes::request($stage['uses'], $job, $in, $out, $threads, $this->modelsPath));
         } catch (\Throwable $e) {
-            $this->logDaemon("[{$jobId}] Dispatching {$stage} failed, will try again: " . $e->getMessage());
+            $this->logDaemon("[{$job['id']}] Dispatching {$stage['stage']} failed, will try again: " . $e->getMessage());
             return;
         }
-        $this->jobStore->recordStageMessage($jobId, $stage, $sequence);
+        $this->stages->change($stage, ['state' => 'sent', 'seq' => $sequence]);
     }
 
-    private function dispatchStage(array $job, string $stage): int
+    private function inputFile(array $job, string $input): string
     {
-        $jobId = $job['id'];
-        $attempt = (int)$job['attempt'];
-        $options = $job['options'] ?? [];
-        $wav = $this->stageOutput($jobId, 'convert');
-        $output = $this->stageOutput($jobId, $stage);
-        $threads = $this->budget->threadsFor($stage, $options);
+        return $this->audioBasePath . '/' . ltrim($job['inputs'][$input] ?? $job['audio_path'], '/');
+    }
 
-        return match ($stage) {
-            'convert' => $this->dispatcher->dispatchConvert($jobId, $attempt, $this->audioFile($job), $output),
-            'whisper' => $this->dispatcher->dispatchWhisper(
-                $jobId,
-                $attempt,
-                $wav,
-                $output,
-                $options['model'] ?? JobOptions::DEFAULT_MODEL,
-                $options['models_dir'] ?? $this->modelsPath,
-                $threads,
-                JobOptions::whisperArguments($options),
-            ),
-            'pyannote' => $this->dispatcher->dispatchPyannote($jobId, $attempt, $wav, $output, $threads),
-            'align' => $this->dispatcher->dispatchAlignment($jobId, $attempt, $wav, $output, $threads),
-            'deliver' => $this->dispatcher->dispatchDeliver($jobId, $attempt, $job['result_path'], $options['delivery']),
-        };
+    private function outputFile(array $job, string $stage, string $output): string
+    {
+        return $this->outputPath . '/' . StageTypes::fileName($job['id'], $stage, $output, $job['options'] ?? []);
+    }
+
+    /**
+     * The files of a stage by the names its type has for them.
+     *
+     * @return array{array<string, string>, array<string, string>} Inputs, without those of skipped stages, and outputs
+     */
+    private function stageFiles(array $job, string $stage): array
+    {
+        $pipeline = $this->pipelines[$job['pipeline']];
+        $in = [];
+        foreach ($pipeline->stages[$stage]['in'] as $name => [$source, $output]) {
+            if ($source === 'input') {
+                $in[$name] = $this->inputFile($job, $output);
+            } elseif ($pipeline->runs($source, $job['options'] ?? [])) {
+                $in[$name] = $this->outputFile($job, $source, $output);
+            }
+        }
+        $out = [];
+        foreach (array_keys(StageTypes::get($pipeline->stages[$stage]['uses'])['out']) as $output) {
+            $out[$output] = $this->outputFile($job, $stage, $output);
+        }
+        return [$in, $out];
     }
 
     /**
      * Handle the event a worker reports at the end of a stage.
      *
-     * Events can be repeated or late, so only one about the stage message the job waits for
-     * counts. The sequence is unknown if the dispatch was interrupted, or if the event does
-     * not name it.
+     * Events can be repeated or late, so only one that a stage waits for counts.
      */
     private function handleEvent(array $event): void
     {
         $jobId = is_string($event['job_id'] ?? null) ? $event['job_id'] : '';
-        $stage = is_string($event['stage'] ?? null) ? $event['stage'] : '';
+        $type = is_string($event['stage'] ?? null) ? $event['stage'] : '';
+        $sequence = isset($event['stage_seq']) ? (int)$event['stage_seq'] : null;
         $job = $jobId === '' ? null : $this->jobStore->get($jobId);
-        if (!$job || $job['status'] !== 'processing' || $stage !== $this->currentStage($job)) {
-            $this->logDaemon("[{$jobId}] Ignoring an event about stage '{$stage}': the job is not in it");
-            return;
-        }
-        if (isset($event['stage_seq'], $job['stage_seq']) && (int)$event['stage_seq'] !== (int)$job['stage_seq']) {
-            $this->logDaemon("[{$jobId}] Ignoring an event about an earlier attempt of stage '{$stage}'");
-            return;
-        }
-        $counted = isset($event['stage_seq'], $job['failed_seq']) && (int)$event['stage_seq'] <= (int)$job['failed_seq'];
-        if ($job['stage_seq'] === null && ($job['retry_at'] !== null || $counted)) {
-            $this->logDaemon("[{$jobId}] Ignoring an event about an earlier try of stage '{$stage}'");
+        $stage = $job ? $this->stages->findForEvent($jobId, $type, $sequence) : null;
+        if ($stage === null || ($job['status'] !== 'processing' && $stage['state'] !== 'stopping')) {
+            $this->logDaemon("[{$jobId}] Ignoring an event about stage '{$type}': nothing waits for it");
             return;
         }
         $this->recordActivity();
+        $stage['seq'] ??= null;
+        $completed = ($event['status'] ?? '') === 'completed';
 
-        if (($event['status'] ?? '') !== 'completed') {
+        if ($stage['state'] === 'stopping') {
+            $this->endStop($job, $stage, $completed);
+        } elseif ($completed) {
+            $this->logDaemon("[{$jobId}] Stage '{$stage['stage']}' completed");
+            $this->finishStage($job, $stage, $sequence);
+            $this->advance($job);
+        } else {
             $error = is_string($event['error'] ?? null) ? $event['error'] : 'unknown error';
             // A stage that ran until its time limit would most likely do so again
-            $this->failStage($job, ucfirst($stage) . ": {$error}", !str_starts_with($error, 'stopped at the time limit'));
-            return;
+            $this->failStage($job, $stage, ucfirst($stage['stage']) . ": {$error}", !str_starts_with($error, 'stopped at the time limit'), $sequence);
         }
-
-        $this->logDaemon("[{$jobId}] Stage '{$stage}' completed");
-        $this->otlpEmit('Stage completed', EnchiladaOTLP::SEVERITY_INFO, [
-            'job.id' => $jobId,
-            'job.stage' => $stage,
-            'job.event' => 'stage.completed',
-            'job.stage_duration_ms' => $this->popStageDuration($jobId, $stage),
-        ]);
-        if ($stage === 'deliver') {
-            $this->completeJob($job, $job['result_path']);
-            return;
-        }
-        $plan = $this->plan($job);
-        $this->enterStage($job, $plan[array_search($stage, $plan, true) + 1]);
     }
 
     /**
-     * Try the stage of a job again later, or fail the job after the last try.
+     * Record that a stage is completed, and its files.
      *
-     * @param array    $job           Needs id, current_stage and stage_tries
-     * @param int|null $stageSequence Only while the job waits for this stage message
+     * @param int|null $sequence The message it answered, if it ran on a worker
      */
-    private function failStage(array $job, string $error, bool $canRetry = true, ?int $stageSequence = null): void
+    private function finishStage(array $job, array &$stage, ?int $sequence = null): void
     {
-        $tries = (int)$job['stage_tries'] + 1;
+        $id = $stage['stage'];
+        $results = $this->pipelines[$job['pipeline']]->results;
+        foreach (array_keys(StageTypes::get($stage['uses'])['out']) as $output) {
+            $this->stages->recordArtifact($job['id'], $id, $output, $this->outputFile($job, $id, $output), in_array([$id, $output], $results, true));
+        }
+        $this->stages->change($stage, ['state' => 'completed', 'seq' => null, 'progress' => null, 'ended_seq' => $sequence ?? $stage['ended_seq']]);
+        $this->budgetChanged = true;
+        $duration = $this->popStageDuration($job['id'], $id);
+        if (StageTypes::get($stage['uses'])['here'] ?? false) {
+            return; // telemetry is about the work of the workers
+        }
+        $this->otlpEmit('Stage completed', EnchiladaOTLP::SEVERITY_INFO, [
+            'job.id' => $job['id'],
+            'job.stage' => $id,
+            'job.event' => 'stage.completed',
+            'job.stage_duration_ms' => $duration,
+        ]);
+    }
+
+    /**
+     * Try a stage again later, or fail the job after the last try.
+     *
+     * @param int|null $sequence The message whose end this is
+     */
+    private function failStage(array $job, array $stage, string $error, bool $canRetry = true, ?int $sequence = null): void
+    {
+        $tries = (int)$stage['tries'] + 1;
+        $ended = ['seq' => null, 'progress' => null, 'ended_seq' => $sequence ?? $stage['seq'] ?? $stage['ended_seq']];
         if (!$canRetry || $tries > $this->stageRetries) {
-            $this->failJob($job, $tries > 1 ? "{$error} (tried {$tries} times)" : $error, $stageSequence);
+            $this->failJob($job, $tries > 1 ? "{$error} (tried {$tries} times)" : $error, $stage, $ended);
             return;
         }
         $delay = $this->retryDelay * 4 ** ($tries - 1);
-        if (!$this->jobStore->scheduleRetry($job['id'], $delay, $stageSequence)) {
+        $values = ['state' => 'retrying', 'attempt' => $stage['attempt'] + 1, 'tries' => $tries, 'error' => $error];
+        if (!$this->stages->change($stage, $values + $ended, $delay)) {
             return;
         }
         $this->budgetChanged = true;
         $this->nextRetryTime = min($this->nextRetryTime, microtime(true) + $delay);
         $this->logDaemon("[{$job['id']}] Stage failed, next try in {$delay} s: {$error}");
-        $stage = $this->currentStage($job);
         $this->otlpEmit('Stage failed, trying again', EnchiladaOTLP::SEVERITY_WARN, [
             'job.id' => $job['id'],
-            'job.stage' => $stage,
+            'job.stage' => $stage['stage'],
             'job.event' => 'stage.retry',
             'job.error' => $error,
-            'job.stage_duration_ms' => $this->popStageDuration($job['id'], $stage),
+            'job.stage_duration_ms' => $this->popStageDuration($job['id'], $stage['stage']),
         ]);
     }
 
@@ -450,48 +509,119 @@ class PherbConsumer
         if (microtime(true) < $this->nextRetryTime) {
             return;
         }
-        foreach ($this->jobStore->listDueRetries() as $jobId) {
-            $job = $this->jobStore->get($jobId);
-            $stage = $this->resumeStage($job);
-            $this->logDaemon("[{$jobId}] Trying stage '{$stage}' again");
-            $this->removeOutputsFrom($job, $stage);
-            $this->enterStage($job, $stage);
+        foreach ($this->stages->listDueRetries() as $stage) {
+            $this->logDaemon("[{$stage['job_id']}] Trying stage '{$stage['stage']}' again");
+            if ($this->stages->change($stage, ['state' => 'pending'])) {
+                $this->resumeJob($this->jobStore->get($stage['job_id']));
+            }
         }
-        $seconds = $this->jobStore->secondsToNextRetry();
+        $seconds = $this->stages->secondsToNextRetry();
         $this->nextRetryTime = $seconds === null ? INF : microtime(true) + $seconds;
     }
 
     /**
      * Mark a job as failed.
      *
-     * @param int|null $stageSequence Fail the job only while it waits for this stage message
+     * @param array|null $stage The stage that failed, with the values it gets besides its state
      */
-    private function failJob(array $job, string $error, ?int $stageSequence = null): void
+    private function failJob(array $job, string $error, ?array $stage = null, array $values = []): void
     {
         $jobId = $job['id'];
-        if ($this->jobStore->markFailed($jobId, $error, $stageSequence) === 0) {
+        $failed = $this->jobStore->markFailed($jobId, $error) > 0;
+        if ($stage !== null) {
+            $this->stages->change($stage, ['state' => 'failed', 'error' => $error] + $values);
+        }
+        $this->stopStages($this->jobStore->get($jobId));
+        if (!$failed) {
             return;
         }
-        $this->budgetChanged = true;
-        $stage = $this->currentStage($job) ?? '';
         $this->logDaemon("[{$jobId}] Job failed: {$error}");
         $this->incrementMetric('errors');
         $this->otlpEmit('Stage failed', EnchiladaOTLP::SEVERITY_ERROR, [
             'job.id' => $jobId,
-            'job.stage' => $stage,
+            'job.stage' => $stage['stage'] ?? '',
             'job.event' => 'stage.failed',
             'job.error' => $error,
-            'job.stage_duration_ms' => $this->popStageDuration($jobId, $stage),
+            'job.stage_duration_ms' => $this->popStageDuration($jobId, $stage['stage'] ?? ''),
             'job.pipeline_duration_ms' => $this->popStageDuration($jobId, 'pipeline'),
         ]);
         unset($this->resultAttributes[$jobId]);
         $this->callbacksDue = true;
     }
 
-    private function completeJob(array $job, string $resultPath): void
+    /**
+     * Stop what a failed or cancelled job still has to do.
+     *
+     * A stage that a worker may be running counts as "stopping" until the worker reports its end, so
+     * the CPU budget does not give its threads away too early. After a failure, the other stages wait
+     * for the job to be retried.
+     */
+    private function stopStages(array $job): void
+    {
+        $this->budgetChanged = true;
+        $this->callbacksDue = true;
+        $states = null;
+        foreach ($this->stages->of($job['id']) as $stage) {
+            if (in_array($stage['state'], ['ready', 'retrying'], true) || ($job['status'] === 'cancelled' && $stage['state'] === 'pending')) {
+                $this->endStop($job, $stage, false);
+            } elseif ($stage['state'] === 'sent' || $stage['state'] === 'stopping') {
+                $this->stages->change($stage, ['state' => 'stopping']);
+                // Once the message is gone, no worker starts with it. One that has it is told to stop.
+                $this->stream->remove((int)$stage['seq']);
+                $this->stream->tell(JetStream::STOP, ['stage_seq' => (int)$stage['seq']]);
+                $states ??= $this->stream->consumerStates();
+                if (!JetStream::isTaken($states, PipelineDispatcher::subject($stage['uses']), (int)$stage['seq'])) {
+                    $this->endStop($job, $stage, false);
+                }
+            }
+        }
+        $this->removeFilesOfCancelledJob($job);
+    }
+
+    /**
+     * Record that no worker runs a stage of an ended job any more.
+     */
+    private function endStop(array $job, array $stage, bool $completed): void
+    {
+        $ended = ['seq' => null, 'progress' => null, 'ended_seq' => $stage['seq'] ?? $stage['ended_seq']];
+        if ($job['status'] === 'cancelled') {
+            $this->stages->change($stage, ['state' => 'cancelled'] + $ended);
+        } elseif ($completed) {
+            $this->finishStage($job, $stage, (int)$stage['seq']);
+        } else {
+            $this->stages->change($stage, ['state' => 'pending', 'attempt' => $stage['attempt'] + 1] + $ended);
+        }
+        $this->budgetChanged = true;
+        if ($job['status'] === 'processing') {
+            $this->advance($job); // it was retried in the meantime
+        }
+        $this->removeFilesOfCancelledJob($job);
+    }
+
+    private function removeFilesOfCancelledJob(array $job): void
+    {
+        if ($job['status'] !== 'cancelled' || in_array('stopping', array_column($this->stages->of($job['id']), 'state'), true)) {
+            return;
+        }
+        $this->logDaemon("[{$job['id']}] Job cancelled");
+        $this->removeFiles($this->filesOf($job));
+        $this->stages->forgetArtifacts($job['id'], resultsToo: true);
+        foreach (array_keys($this->stageStartTimes) as $name) {
+            if (str_starts_with($name, "{$job['id']}:")) {
+                unset($this->stageStartTimes[$name]);
+            }
+        }
+        unset($this->resultAttributes[$job['id']]);
+    }
+
+    /**
+     * Complete a job. The files that are not results are removed last, so this can be repeated.
+     */
+    private function completeJob(array $job): void
     {
         $jobId = $job['id'];
-        if ($this->jobStore->markCompleted($jobId, $resultPath) === 0) {
+        $pipeline = $this->pipelines[$job['pipeline']];
+        if ($this->jobStore->markCompleted($jobId, $this->outputFile($job, ...$pipeline->results[0])) === 0) {
             return;
         }
         $this->logDaemon("[{$jobId}] Job completed");
@@ -503,127 +633,9 @@ class PherbConsumer
         ] + ($this->resultAttributes[$jobId] ?? []));
         unset($this->resultAttributes[$jobId]);
         $this->callbacksDue = true;
-    }
-
-    /**
-     * Write the result of a job, then deliver it or complete the job.
-     *
-     * The stage outputs are removed last, so an interrupted run can be repeated.
-     */
-    private function finalizeJob(array $job): void
-    {
-        $jobId = $job['id'];
-        try {
-            $resultPath = $this->writeResult($job);
-        } catch (\Throwable $e) {
-            $this->failJob($job, $e->getMessage());
-            return;
-        }
-        if (in_array('deliver', $this->plan($job), true)) {
-            $this->jobStore->recordResult($jobId, $resultPath);
-            $this->enterStage(['result_path' => $resultPath] + $job, 'deliver');
-        } else {
-            $this->completeJob($job, $resultPath);
-        }
-        foreach (array_keys(self::STAGE_OUTPUTS) as $stage) {
-            @unlink($this->stageOutput($jobId, $stage));
-        }
-    }
-
-    /**
-     * Merge the stage outputs, format them and write the final file.
-     *
-     * @return string Path of the final file
-     */
-    private function writeResult(array $job): string
-    {
-        $jobId = $job['id'];
-        $this->logDaemon("[{$jobId}] Finalizing pipeline");
-        $opts = $job['options'] ?? [];
-        $audioPath = $job['audio_path'];
-        $diarize = (bool)($opts['diarize'] ?? true);
-        $format = ($opts['format'] ?? '') ?: 'json';
-        $model = $opts['model'] ?? JobOptions::DEFAULT_MODEL;
-
-        // Read whisper output (always present)
-        $whisperFile = $this->outputPath . "/{$jobId}.whisper.json";
-        if (!file_exists($whisperFile)) {
-            throw new \RuntimeException("Whisper output not found: {$whisperFile}");
-        }
-
-        $rawData = WhisperOutput::decode(file_get_contents($whisperFile));
-        if ($rawData === null) {
-            throw new \RuntimeException("Invalid whisper output JSON");
-        }
-
-        $whisperResult = $this->normalizeWhisperOutput($rawData);
-        $this->logDaemon("[{$jobId}] Normalized: " . count($whisperResult['segments'] ?? []) . " segments");
-
-        // Read pyannote output (if exists)
-        $speakerSegments = [];
-        $pyannoteFile = $this->outputPath . "/{$jobId}.pyannote.json";
-        if (file_exists($pyannoteFile)) {
-            $pyannoteData = json_decode(file_get_contents($pyannoteFile), true);
-            $speakerSegments = $pyannoteData['segments'] ?? $pyannoteData ?? [];
-            $this->logDaemon("[{$jobId}] Pyannote: " . count($speakerSegments) . " speaker segments");
-        }
-
-        // Read alignment output (if exists)
-        $alignFile = $this->outputPath . "/{$jobId}.align.json";
-        if (file_exists($alignFile)) {
-            $alignData = json_decode(file_get_contents($alignFile), true);
-            $alignedWords = $alignData['words'] ?? $alignData ?? [];
-            $whisperResult = $this->applyAlignment($whisperResult, $alignedWords);
-            $this->logDaemon("[{$jobId}] Applied alignment data");
-        }
-        $whisperResult = $this->removeMarks($whisperResult);
-        $whisperResult['segments'] = WhisperOutput::joinDividedCharacters($whisperResult['segments'] ?? []);
-
-        // Merge transcript with speaker info
-        $segments = ($diarize && !empty($speakerSegments))
-            ? $this->merger->merge($whisperResult, $speakerSegments)
-            : $this->segmentsWithoutDiarization($whisperResult);
-
-        // Format output
-        $outputContent = match ($format) {
-            'srt' => $this->formatter->toSrt($segments),
-            'vtt' => $this->formatter->toVtt($segments),
-            default => $this->formatter->toJson($segments, [
-                'job_id' => $jobId,
-                'audio' => $audioPath,
-                'model' => $model,
-                'duration_seconds' => $this->estimateDuration($segments),
-            ]),
-        };
-
-        // Write final output file
-        $ext = match ($format) {
-            'srt' => 'srt',
-            'vtt' => 'vtt',
-            default => 'json',
-        };
-
-        if (!is_dir($this->outputPath)) {
-            @mkdir($this->outputPath, 0755, true);
-        }
-
-        $outputFile = $this->outputPath . "/{$jobId}.{$ext}";
-        $partialFile = $this->outputPath . "/.tmp_{$jobId}.{$ext}";
-        if (file_put_contents($partialFile, $outputContent) !== strlen($outputContent)
-            || !rename($partialFile, $outputFile)) {
-            throw new \RuntimeException("Cannot write final output: {$outputFile}");
-        }
-
-        $this->logDaemon("[{$jobId}] Final output written: {$outputFile}");
-
-        $this->resultAttributes[$jobId] = [
-            'job.format' => $format,
-            'job.model' => $model,
-            'job.diarize' => $diarize,
-            'job.segments' => count($segments),
-            'job.duration_seconds' => $this->estimateDuration($segments),
-        ];
-        return $outputFile;
+        $results = array_map(fn ($result) => $this->outputFile($job, ...$result), $pipeline->results);
+        $this->removeFiles(array_diff($this->filesOf($job), $results));
+        $this->stages->forgetArtifacts($jobId, resultsToo: false);
     }
 
     /**
@@ -633,167 +645,56 @@ class PherbConsumer
     {
         $this->budgetChanged = true;
         $this->nextRetryTime = 0.0;
-        $this->untakenJobs = [];
-        $jobs = $this->jobStore->listUnfinished($this->recoveryInterval);
-        if (!$jobs) {
+        $this->untaken = [];
+        array_map($this->startJob(...), $this->jobStore->listQueued());
+        foreach ($this->stages->listStalledJobs() as $jobId) {
+            $this->logDaemon("[{$jobId}] Resuming the job");
+            $this->resumeJob($this->jobStore->get($jobId));
+        }
+        $waiting = $this->stages->listWaiting($this->recoveryInterval);
+        if (!$waiting) {
             return;
         }
         $states = $this->stream->consumerStates();
-        $lost = [];
-        foreach ($jobs as $row) {
-            if ($row['status'] === 'queued') {
-                $this->startJob($row['id']);
-            } elseif ($row['stage_seq'] === null) {
-                if (in_array($row['current_stage'], CpuBudget::STAGES, true)) {
-                    continue; // waits for room, see sendHeavyStages()
+        $lost = $ended = [];
+        foreach ($waiting as $stage) {
+            $type = StageTypes::get($stage['uses']);
+            $subject = PipelineDispatcher::subject($stage['uses']);
+            $sequence = (int)$stage['seq'];
+            if (in_array($stage['job_status'], ['failed', 'cancelled'], true)) {
+                if ($stage['state'] === 'stopping' && JetStream::isSettled($states, $subject, $sequence)) {
+                    $lost[] = $stage;
+                } else {
+                    $ended[$stage['job_id']] = true;
                 }
-                $job = $this->jobStore->get($row['id']);
-                $this->resumeJob($job);
-            } elseif (JetStream::isSettled($states, 'pherb.stage.' . $this->currentStage($row), (int)$row['stage_seq'])) {
-                $lost[] = $row;
-            } elseif (!JetStream::isTaken($states, 'pherb.stage.' . $this->currentStage($row), (int)$row['stage_seq'])) {
-                $this->untakenJobs[] = $row['id'];
+            } elseif ($stage['state'] === 'ready') {
+                if ($type['here'] ?? false) {
+                    $this->stages->change($stage, ['state' => 'pending']);
+                    $this->advance($this->jobStore->get($stage['job_id']));
+                } elseif (!($type['heavy'] ?? false)) {
+                    $this->sendStage($this->jobStore->get($stage['job_id']), $stage);
+                }
+            } elseif (JetStream::isSettled($states, $subject, $sequence)) {
+                $lost[] = $stage;
+            } elseif (!JetStream::isTaken($states, $subject, $sequence)) {
+                $this->untaken[$sequence] = true;
             }
+        }
+        foreach (array_keys($ended) as $jobId) {
+            $this->stopStages($this->jobStore->get($jobId));
         }
         // A settled stage has its event in the stream, so check for events only after the stages
         if (!$lost || !$this->stream->isIdle(self::EVENTS)) {
             return;
         }
-        foreach ($lost as $row) {
-            $stage = ucfirst($this->currentStage($row));
-            $this->failStage($row, "{$stage}: the stage ended without reporting a result", true, (int)$row['stage_seq']);
-        }
-    }
-
-    /**
-     * Normalize whisper-cli --output-json-full format to standard segments format.
-     */
-    private function normalizeWhisperOutput(array $data): array
-    {
-        if (isset($data['segments'])) {
-            return $data;
-        }
-
-        if (!isset($data['transcription'])) {
-            return $data;
-        }
-
-        $segments = [];
-        foreach ($data['transcription'] as $seg) {
-            $words = [];
-            foreach ($seg['tokens'] ?? [] as $token) {
-                $text = trim($token['text'] ?? '');
-                if ($text === '' || $text === '[BLANK_AUDIO]') {
-                    continue;
-                }
-                $words[] = [
-                    'word' => $text,
-                    'raw' => $token['text'],
-                    'start' => ($token['offsets']['from'] ?? 0) / 1000.0,
-                    'end' => ($token['offsets']['to'] ?? 0) / 1000.0,
-                    'probability' => (float)($token['p'] ?? 0),
-                ];
-            }
-
-            $segments[] = [
-                'start' => ($seg['offsets']['from'] ?? 0) / 1000.0,
-                'end' => ($seg['offsets']['to'] ?? 0) / 1000.0,
-                'text' => $seg['text'] ?? '',
-                'words' => $words,
-            ];
-        }
-
-        return ['segments' => $segments];
-    }
-
-    /**
-     * Convert Whisper result to segments without diarization (single speaker).
-     */
-    private function segmentsWithoutDiarization(array $whisperResult): array
-    {
-        $segments = [];
-        foreach ($whisperResult['segments'] ?? [] as $seg) {
-            $words = [];
-            foreach ($seg['words'] ?? [] as $w) {
-                $words[] = [
-                    'word' => trim($w['word'] ?? $w['text'] ?? ''),
-                    'start' => (float)($w['start'] ?? 0),
-                    'end' => (float)($w['end'] ?? 0),
-                    'probability' => (float)($w['probability'] ?? $w['confidence'] ?? 0),
-                    'speaker' => 'SPEAKER_00',
-                ];
-            }
-            $segments[] = [
-                'start' => (float)($seg['start'] ?? 0),
-                'end' => (float)($seg['end'] ?? 0),
-                'speaker' => 'SPEAKER_00',
-                'text' => $seg['text'] ?? '',
-                'words' => $words,
-            ];
-        }
-        return $segments;
-    }
-
-    /**
-     * Extract words for alignment service.
-     */
-    private function extractWordsForAlignment(array $whisperResult): array
-    {
-        $words = [];
-        foreach ($whisperResult['segments'] ?? [] as $seg) {
-            foreach ($seg['words'] ?? [] as $w) {
-                $words[] = [
-                    'word' => trim($w['word'] ?? $w['text'] ?? ''),
-                    'start' => (float)($w['start'] ?? 0),
-                    'end' => (float)($w['end'] ?? 0),
-                ];
+        foreach ($lost as $stage) {
+            $job = $this->jobStore->get($stage['job_id']);
+            if ($stage['state'] === 'stopping') {
+                $this->endStop($job, $stage, false);
+            } else {
+                $this->failStage($job, $stage, ucfirst($stage['stage']) . ': the stage ended without reporting a result');
             }
         }
-        return $words;
-    }
-
-    /**
-     * Apply alignment results back to whisper output.
-     */
-    private function applyAlignment(array $whisperResult, array $alignedWords): array
-    {
-        $alignIndex = 0;
-        foreach ($whisperResult['segments'] as &$seg) {
-            foreach ($seg['words'] as &$w) {
-                if (isset($alignedWords[$alignIndex])) {
-                    $w['start'] = $alignedWords[$alignIndex]['start'] ?? $w['start'];
-                    $w['end'] = $alignedWords[$alignIndex]['end'] ?? $w['end'];
-                }
-                $alignIndex++;
-            }
-        }
-        return $whisperResult;
-    }
-
-    /**
-     * Remove Whisper's control tokens, such as [_BEG_] and [_TT_175], from the words.
-     *
-     * The alignment output has an entry for each of them, so apply it first.
-     */
-    private function removeMarks(array $whisperResult): array
-    {
-        foreach ($whisperResult['segments'] ?? [] as $n => $seg) {
-            $whisperResult['segments'][$n]['words'] = array_values(array_filter(
-                $seg['words'] ?? [],
-                fn (array $w) => !preg_match('/^\[_\w+\]$/D', trim($w['word'] ?? $w['text'] ?? ''))
-            ));
-        }
-        return $whisperResult;
-    }
-
-    /**
-     * Estimate total audio duration from segments.
-     */
-    private function estimateDuration(array $segments): float
-    {
-        if (empty($segments)) return 0.0;
-        $last = end($segments);
-        return (float)($last['end'] ?? 0);
     }
 
     /**
@@ -864,11 +765,13 @@ class PherbConsumer
             echo "Migration applied: {$name}\n";
         }
         $this->jobStore = new JobStore($pdo);
+        $this->stages = new StageStore($pdo);
 
         $stream = JetStream::connect($this->natsHost, $this->natsPort, 'pherb-consumer');
         $stream->ensureStream();
         $stream->pull(self::JOBS, 'pherb.jobs.transcribe', ackWaitSeconds: 120, maxDeliver: 3, batch: 5);
         $stream->pull(self::EVENTS, 'pherb.pipeline.completed', ackWaitSeconds: 30, maxDeliver: 5, batch: 5);
+        $stream->listenToProgress();
         $this->stream = $stream;
         echo "Connected to NATS JetStream, waiting for jobs + completions...\n\n";
     }
@@ -914,10 +817,15 @@ class PherbConsumer
     {
         $count = 0;
         foreach ($this->jobStore->listExpired($this->cleanupTtlDays) as $job) {
-            $files = $this->intermediateFiles($job['id']);
+            $job = $this->jobStore->get($job['id']);
+            if ($job === null) {
+                continue;
+            }
+            $files = array_column($this->stages->artifacts($job['id']), 'path');
             if (!empty($job['result_path'])) {
                 $files[] = str_starts_with($job['result_path'], '/') ? $job['result_path'] : "{$this->outputPath}/{$job['result_path']}";
             }
+            $files = array_unique([...$files, ...$this->filesOf($job)]);
             try {
                 $count += (int)$this->jobStore->deleteExpired($job['id'], $this->cleanupTtlDays, fn () => $this->removeFiles($files));
             } catch (\UnexpectedValueException $e) {
@@ -956,16 +864,35 @@ class PherbConsumer
     }
 
     /**
-     * Every file a job can have in the output folder besides its result.
+     * Every file a job can have in the output folder besides its results.
      */
     private function intermediateFiles(string $jobId): array
     {
-        $files = array_map(fn ($stage) => $this->stageOutput($jobId, $stage), array_keys(self::STAGE_OUTPUTS));
-        $files[] = "{$this->outputPath}/.tmp_whisper_{$jobId}.json";
+        $names = [".tmp_whisper_{$jobId}.json"];
         foreach (JobOptions::FORMATS as $format) {
-            $files[] = "{$this->outputPath}/.tmp_{$jobId}.{$format}";
+            $names[] = ".tmp_{$jobId}.{$format}";
         }
-        return $files;
+        foreach ($this->pipelines as $pipeline) {
+            foreach ($pipeline->stages as $id => $stage) {
+                foreach (array_diff(array_keys(StageTypes::get($stage['uses'])['out']), ['result']) as $output) {
+                    $name = StageTypes::fileName($jobId, $id, $output, []);
+                    $names[] = ".tmp_{$name}";
+                    if (!in_array([$id, $output], $pipeline->results, true)) {
+                        $names[] = $name;
+                    }
+                }
+            }
+        }
+        return array_map(fn ($name) => "{$this->outputPath}/{$name}", array_unique($names));
+    }
+
+    /**
+     * Every file a job can have in the output folder.
+     */
+    private function filesOf(array $job): array
+    {
+        $results = $this->pipelines[$job['pipeline']]->results ?? [];
+        return [...$this->intermediateFiles($job['id']), ...array_map(fn ($result) => $this->outputFile($job, ...$result), $results)];
     }
 
     /**
@@ -986,9 +913,9 @@ class PherbConsumer
      */
     public function run(): int
     {
-        echo "Pherb Transcription Consumer\n";
-        echo "============================\n";
-        echo "Pipeline: dispatch via NATS (PipelineDispatcher)\n";
+        echo "Pherb Consumer\n";
+        echo "==============\n";
+        echo "Pipelines: " . implode(', ', array_keys($this->pipelines)) . "\n";
         echo "NATS: {$this->natsHost}:{$this->natsPort}\n";
         echo "Audio: {$this->audioBasePath}\n";
         echo "Output: {$this->outputPath}\n";
@@ -1005,6 +932,9 @@ class PherbConsumer
                 // Returns at once when a message arrives. The limit lets signals be handled.
                 foreach ($this->stream->receive(1.0) as [$consumer, $message]) {
                     $this->handleMessage($consumer, $message);
+                }
+                foreach ($this->stream->takeProgress() as $report) {
+                    $this->stages->recordProgress($report['job_id'], $report['stage_seq'], $report['progress']);
                 }
                 $this->housekeeping();
                 $this->retryStages();
