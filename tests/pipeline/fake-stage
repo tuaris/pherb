@@ -41,7 +41,15 @@ fail-once) [ "$(grep -cx "$stage" "$log")" -gt 1 ] || exit 1 ;;
 fail) echo "no luck" >&2; exit 1 ;;
 esac
 case $stage in
-convert | burn) cat "$in" > "$out" ;;
+convert)
+	# The start of a picture of 90 x 160 points
+	case $out in *.png)
+		grep -q '^picture=broken' "$in" && : > "$out" ||
+		printf '\211PNG\r\n\032\n\0\0\0\rIHDR\0\0\0\132\0\0\0\240\b\002\0\0\0\0\0\0\0' > "$out"
+		out=${out%.png}.wav ;;
+	esac
+	cat "$in" > "$out" ;;
+burn) cat "$in" > "$out" ;;
 whisper) echo '{"transcription":[{"offsets":{"from":0,"to":900},"text":" hello","tokens":[{"text":" hello","p":0.9,"offsets":{"from":0,"to":900}}]}]}' > "$out" ;;
 pyannote) echo '{"segments":[{"start":0,"end":1,"speaker":"SPEAKER_00"}]}' > "$out" ;;
 align) echo '{"words":[{"word":"hello","start":0.25,"end":0.5}]}' > "$out" ;;

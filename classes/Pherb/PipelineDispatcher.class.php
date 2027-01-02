@@ -4,8 +4,7 @@ namespace Pherb;
 /**
  * PipelineDispatcher: Sends stages to the workers through NATS JetStream.
  *
- * The workers of a stage type take their messages from the subject "pherb.stage.<type>" and compete
- * for them. A message holds all paths and arguments. The worker appends the arguments to the command
+ * Workers take their messages from the subject "pherb.stage.<type>" and compete for them. A message holds all paths and arguments. The worker appends the arguments to the command
  * in its own configuration, so a message cannot choose the program.
  */
 class PipelineDispatcher
@@ -16,7 +15,7 @@ class PipelineDispatcher
 
     public static function subject(string $type): string
     {
-        return "pherb.stage.{$type}";
+        return 'pherb.stage.' . StageTypes::worker($type);
     }
 
     /**

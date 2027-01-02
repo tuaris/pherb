@@ -4,20 +4,23 @@ namespace Pherb;
 /**
  * StageTypes: What the stages of a pipeline can do.
  *
- * A type runs on a worker that is started for it, and there gets its arguments from request(). A
- * type marked "here" is quick and runs in pherb-consumer itself, see run().
+ * A type runs on a worker for types of its name, or for those of another one that uses the same
+ * program. There it gets its arguments from request(). A type marked "here" is quick and runs in pherb-consumer itself, see run().
  */
 final class StageTypes
 {
     /**
      *   in, optional  Inputs by name, with the kind of file each one takes
      *   out           Outputs by name, with their kind. The name is the extension of the file.
+     *   worker        The type whose workers run it, if that is another one
      *   heavy         Uses many threads for a long time, so it waits for the CPU budget
      *   here          Runs in pherb-consumer
      *   once          Can be used only once in a pipeline, because its files have fixed names
      */
     private const TYPES = [
         'convert' => ['in' => ['media' => 'media'], 'out' => ['wav' => 'sound']],
+        // Like convert, with the first picture of the video
+        'extract' => ['in' => ['video' => 'video'], 'out' => ['wav' => 'sound', 'png' => 'picture'], 'worker' => 'convert'],
         'whisper' => ['in' => ['audio' => 'sound'], 'out' => ['json' => 'transcript'], 'heavy' => true, 'once' => true],
         'pyannote' => ['in' => ['audio' => 'sound'], 'out' => ['json' => 'speakers'], 'heavy' => true],
         'align' => ['in' => ['audio' => 'sound', 'transcript' => 'transcript'], 'out' => ['json' => 'words'], 'heavy' => true],
@@ -27,7 +30,7 @@ final class StageTypes
         ],
         'deliver' => ['in' => ['result' => 'result'], 'out' => []],
         'captions' => [
-            'in' => ['transcript' => 'transcript'], 'optional' => ['words' => 'words'],
+            'in' => ['transcript' => 'transcript', 'picture' => 'picture'], 'optional' => ['words' => 'words'],
             'out' => ['srt' => 'subtitles', 'vtt' => 'subtitles', 'ass' => 'styled captions'], 'here' => true,
         ],
         'burn' => ['in' => ['video' => 'video', 'captions' => 'styled captions', 'audio' => 'sound'], 'out' => ['mp4' => 'video'], 'heavy' => true],
@@ -37,12 +40,18 @@ final class StageTypes
     private const SOUND_BYTES_PER_SECOND = 32000;
 
     private const MEDIA_TYPES = [
-        'json' => 'application/json', 'srt' => 'application/x-subrip', 'vtt' => 'text/vtt', 'wav' => 'audio/wav', 'mp4' => 'video/mp4', 'ass' => 'text/x-ssa',
+        'json' => 'application/json', 'srt' => 'application/x-subrip', 'vtt' => 'text/vtt', 'wav' => 'audio/wav', 'mp4' => 'video/mp4', 'ass' => 'text/x-ssa', 'png' => 'image/png',
     ];
 
     public static function get(string $type): ?array
     {
         return self::TYPES[$type] ?? null;
+    }
+
+    /** The type whose workers run stages of this type. */
+    public static function worker(string $type): string
+    {
+        return self::TYPES[$type]['worker'] ?? $type;
     }
 
     /** The types that wait for the CPU budget. */
@@ -92,6 +101,11 @@ final class StageTypes
         switch ($type) {
             case 'convert':
                 return ['output_path' => $out['wav'], 'args' => ['-hide_banner', '-y', '-i', $in['media'], '-ar', '16000', '-ac', '1', $out['wav']]];
+            case 'extract':
+                return ['output_path' => $out['wav'], 'args' => [
+                    '-hide_banner', '-y', '-i', $in['video'], '-map', '0:a:0', '-ar', '16000', '-ac', '1', $out['wav'],
+                    '-map', '0:v:0', '-frames:v', '1', '-update', '1', $out['png'],
+                ]];
             case 'whisper':
                 $partial = dirname($out['json']) . "/.tmp_whisper_{$job['id']}";
                 $model = rtrim($options['models_dir'] ?? $modelsPath, '/') . '/ggml-' . ($options['model'] ?? JobOptions::DEFAULT_MODEL) . '.bin';
@@ -170,7 +184,11 @@ final class StageTypes
 
     private static function writeCaptions(array $job, array $in, array $out): array
     {
-        $captions = Captions::fromTranscript(Transcript::read($in['transcript'], $in['words'] ?? null), $job['options'] ?? []);
+        $size = @getimagesize($in['picture']);
+        if (!$size || !$size[0] || !$size[1]) {
+            throw new \RuntimeException('The size of the video cannot be read');
+        }
+        $captions = Captions::fromTranscript(Transcript::read($in['transcript'], $in['words'] ?? null), $job['options'] ?? [], $size[0], $size[1]);
         self::write($out['srt'], $captions->toSrt());
         self::write($out['vtt'], $captions->toVtt());
         self::write($out['ass'], $captions->toAss());

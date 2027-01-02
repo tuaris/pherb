@@ -68,10 +68,18 @@ final class EngineTest extends TestCase
 
         $job = self::$stack->get("/jobs/{$id}");
         $this->assertSame(['caption', "/audio/outputs/{$id}.video.mp4"], [$job['pipeline'], $job['result_url']]);
-        $this->assertSame(['convert' => 'completed', 'whisper' => 'completed', 'align' => 'completed', 'captions' => 'completed', 'video' => 'completed'], $this->states($id));
+        $this->assertSame(['extract' => 'completed', 'whisper' => 'completed', 'align' => 'completed', 'captions' => 'completed', 'video' => 'completed'], $this->states($id));
         $artifacts = self::$stack->get("/jobs/{$id}/artifacts")['artifacts'];
         $this->assertSame(['captions.srt', 'captions.vtt', 'video.mp4'], array_column($artifacts, 'name'));
         $this->assertSame([strlen($srt), 'video/mp4', "/audio/outputs/{$id}.video.mp4"], [$artifacts[0]['size'], $artifacts[2]['type'], $artifacts[2]['url']]);
+    }
+
+    public function testUnreadableSizeFailsTheJob(): void
+    {
+        $id = $this->submit('odd', "picture=broken\n" . self::WHISPER, ['pipeline' => 'caption']);
+        $job = self::$stack->settle($id, 10);
+        $this->assertSame('failed', $job['status']);
+        $this->assertStringContainsString('size of the video', $job['error_message']);
     }
 
     public function testRequestsForPipelinesAreChecked(): void

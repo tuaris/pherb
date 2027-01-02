@@ -12,13 +12,14 @@ final class Captions
     public const OPTIONS = [
         'position' => ['bottom', 'top', 'middle'],
         'size' => ['medium', 'small', 'large'],
-        'layout' => ['landscape', 'portrait'],
         'highlight' => [false, true],
     ];
 
-    /** Size of the picture that the sizes below refer to. The video is scaled to it. */
-    private const PICTURE = ['landscape' => [1920, 1080], 'portrait' => [1080, 1920]];
-    private const FONT_SIZE = ['landscape' => ['small' => 44, 'medium' => 56, 'large' => 72], 'portrait' => ['small' => 52, 'medium' => 64, 'large' => 80]];
+    /** The shorter side of the picture in the unit of the sizes below */
+    private const SHORT_SIDE = 1080;
+    private const FONT_SIZE = ['wide' => ['small' => 44, 'medium' => 56, 'large' => 72], 'narrow' => ['small' => 60, 'medium' => 76, 'large' => 92]];
+    /** Height of the free space at the edge, as a part of the height. Apps draw over the edges of a narrow video. */
+    private const EDGE = ['wide' => 0.07, 'narrow' => 0.14];
     private const ALIGNMENT = ['bottom' => 2, 'top' => 8, 'middle' => 5];
     /** Part of the font size that a letter is wide, on average */
     private const LETTER_WIDTH = 0.52;
@@ -33,8 +34,14 @@ final class Captions
     private const LINGER_MS = 500;
 
     /** @param list<array{start: int, end: int, words: list<array{text: string, start: int, end: int}>}> $captions */
-    private function __construct(private readonly array $captions, private readonly array $options, private readonly int $letters)
-    {
+    private function __construct(
+        private readonly array $captions,
+        private readonly array $options,
+        private readonly int $width,
+        private readonly int $height,
+        private readonly string $shape,
+        private readonly int $letters,
+    ) {
     }
 
     /** Why these options cannot be used, or null if they can. */
@@ -48,15 +55,20 @@ final class Captions
         return null;
     }
 
-    /** @param array $segments See Transcript::read() */
-    public static function fromTranscript(array $segments, array $options): self
+    /**
+     * @param array $segments See Transcript::read()
+     * @param int   $width    Size of the video, as is $height
+     */
+    public static function fromTranscript(array $segments, array $options, int $width, int $height): self
     {
         foreach (self::OPTIONS as $name => $choices) {
             $options[$name] ??= $choices[0];
         }
-        $width = self::PICTURE[$options['layout']][0] * self::TEXT_WIDTH;
-        $letters = min(self::LINE_LETTERS_MAX, (int)($width / (self::FONT_SIZE[$options['layout']][$options['size']] * self::LETTER_WIDTH)));
-        return new self(self::setEnds(self::divide(self::words($segments), $letters)), $options, $letters);
+        $scale = self::SHORT_SIDE / min($width, $height);
+        [$width, $height] = [(int)round($width * $scale), (int)round($height * $scale)];
+        $shape = $width > $height ? 'wide' : 'narrow';
+        $letters = min(self::LINE_LETTERS_MAX, (int)($width * self::TEXT_WIDTH / (self::FONT_SIZE[$shape][$options['size']] * self::LETTER_WIDTH)));
+        return new self(self::setEnds(self::divide(self::words($segments), $letters)), $options, $width, $height, $shape, $letters);
     }
 
     /** Join the tokens of Whisper to words as they are written, and put their times in order. */
@@ -205,13 +217,12 @@ final class Captions
     /** The captions with their looks, for FFmpeg. */
     public function toAss(): string
     {
-        [$width, $height] = self::PICTURE[$this->options['layout']];
-        $size = self::FONT_SIZE[$this->options['layout']][$this->options['size']];
-        $side = (int)($width * (1 - self::TEXT_WIDTH) / 2);
-        $edge = (int)($height * ($this->options['layout'] === 'portrait' ? 0.14 : 0.07));
+        $size = self::FONT_SIZE[$this->shape][$this->options['size']];
+        $side = (int)($this->width * (1 - self::TEXT_WIDTH) / 2);
+        $edge = (int)($this->height * self::EDGE[$this->shape]);
         $alignment = self::ALIGNMENT[$this->options['position']];
         $lines = [
-            '[Script Info]', 'ScriptType: v4.00+', "PlayResX: {$width}", "PlayResY: {$height}", 'WrapStyle: 0', 'ScaledBorderAndShadow: yes', '',
+            '[Script Info]', 'ScriptType: v4.00+', "PlayResX: {$this->width}", "PlayResY: {$this->height}", 'WrapStyle: 0', 'ScaledBorderAndShadow: yes', '',
             '[V4+ Styles]',
             'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, '
                 . 'ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',

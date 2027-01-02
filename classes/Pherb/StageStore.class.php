@@ -115,7 +115,7 @@ class StageStore
                 return $row;
             }
             $open = $row['state'] === 'ready' && ($sequence === null || $sequence > (int)$row['ended_seq']);
-            if ($row['uses'] === $type && ($open || ($sequence === null && $row['state'] === 'sent'))) {
+            if (StageTypes::worker($row['uses']) === $type && ($open || ($sequence === null && $row['state'] === 'sent'))) {
                 $waiting[] = $row;
             }
         }
