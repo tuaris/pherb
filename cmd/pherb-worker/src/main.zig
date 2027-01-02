@@ -26,7 +26,7 @@ pub const std_options: std.Options = .{
 
 const log = std.log.scoped(.pherb_worker);
 
-pub const version = "0.9.0";
+pub const version = "0.10.0";
 
 const subject_completed = "pherb.pipeline.completed";
 /// These two are not stored. pherb-consumer repeats a request to stop until the stage has ended.

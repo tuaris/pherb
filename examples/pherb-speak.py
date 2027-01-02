@@ -20,6 +20,7 @@ import array
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -73,9 +74,15 @@ def find_voice(model, name):
     return path
 
 
+def find_program():
+    """Return the path of ptts. A service that starts at boot has no /usr/local/bin in PATH."""
+    path = os.environ.get("PATH", os.defpath) + os.pathsep + "/usr/local/bin"
+    return shutil.which("ptts", path=path) or sys.exit("The program 'ptts' is not installed")
+
+
 def say(text, path, model, voice, threads):
     """Speak a text into a WAV file."""
-    command = ["ptts", "--model", model, "--quant", "q8", "--device", "cpu", "--lang", "en",
+    command = [find_program(), "--model", model, "--quant", "q8", "--device", "cpu", "--lang", "en",
                "--threads", str(threads), "-o", path]
     if voice:
         command += ["--voice", voice]

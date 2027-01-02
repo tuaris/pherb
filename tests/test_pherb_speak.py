@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 import wave
+from unittest import mock
 
 SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "examples", "pherb-speak.py")
 spec = importlib.util.spec_from_file_location("pherb_speak", SCRIPT)
@@ -51,6 +52,18 @@ class Split(unittest.TestCase):
     def test_whole_words_are_pronounced(self):
         self.assertEqual("Ferb, Pherbs and C plus plus", ps.pronounce("Pherb, Pherbs and C++", {"Pherb": "Ferb", "C++": "C plus plus"}))
         self.assertEqual("b a", ps.pronounce("a b", {"a": "b", "b": "a"}))
+
+
+class Program(unittest.TestCase):
+    def test_it_is_found_with_the_path_of_a_service(self):
+        with mock.patch.dict(os.environ, {"PATH": "/sbin:/bin:/usr/sbin:/usr/bin"}), \
+                mock.patch.object(ps.shutil, "which", return_value="/usr/local/bin/ptts") as which:
+            self.assertEqual("/usr/local/bin/ptts", ps.find_program())
+        self.assertIn("/usr/local/bin", which.call_args.kwargs["path"].split(":"))
+
+    def test_a_missing_program_is_reported(self):
+        with mock.patch.object(ps.shutil, "which", return_value=None):
+            self.assertRaisesRegex(SystemExit, "not installed", ps.find_program)
 
 
 class Run(unittest.TestCase):
