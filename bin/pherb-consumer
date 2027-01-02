@@ -27,6 +27,7 @@ use Pherb\PipelineDispatcher;
 use Pherb\StageStore;
 use Pherb\StageTypes;
 use Pherb\TelemetrySender;
+use Pherb\Uploads;
 
 /**
  * Pherb Job Consumer
@@ -75,6 +76,8 @@ class PherbConsumer
     private string $natsHost;
     private int $natsPort;
     private int $cleanupTtlDays;
+    private int $inputDays;
+    private array $deliveryFolders;
     private ?IniConfig $settings;
     private ?TelemetrySender $telemetry = null;
 
@@ -110,6 +113,11 @@ class PherbConsumer
 
         // Cleanup
         $this->cleanupTtlDays = (int)(getenv('CLEANUP_TTL_DAYS') ?: ($settings ? $settings->getInt('cleanup', 'ttl_days', 7) : 7));
+
+        // Uploads are kept unless the settings name a number of days
+        $this->inputDays = (int)(getenv('CLEANUP_INPUT_DAYS') ?: ($settings ? $settings->getInt('cleanup', 'input_days', 0) : 0));
+        $folders = getenv('PHERB_DELIVERY_FOLDERS') ?: ($settings ? $settings->getString('delivery', 'folders', '') : '');
+        $this->deliveryFolders = array_filter(array_map('trim', explode(',', $folders)), fn ($folder) => $folder !== '');
 
         // Seconds between checks for interrupted and lost jobs
         $this->recoveryInterval = (int)(getenv('PHERB_RECOVERY_INTERVAL') ?: ($settings ? $settings->getInt('recovery', 'interval', 30) : 30));
@@ -177,7 +185,7 @@ class PherbConsumer
             $this->failJob($job, "Unknown pipeline: {$job['pipeline']}");
             return;
         }
-        foreach (array_keys($pipeline->inputs) as $input) {
+        foreach (array_keys($pipeline->files()) as $input) {
             $file = $this->inputFile($job, $input);
             if (!is_file($file)) {
                 $this->failJob($job, ucfirst($input) . " file not found: {$file}");
@@ -227,8 +235,8 @@ class PherbConsumer
             }
             foreach ($pipeline->stages[$id]['in'] ?? [] as [$source, $output]) {
                 if ($source === 'input') {
-                    $file = $this->inputFile($job, $output);
-                    if (!is_file($file)) {
+                    $file = isset($pipeline->files()[$output]) ? $this->inputFile($job, $output) : null;
+                    if ($file !== null && !is_file($file)) {
                         $this->failJob($job, ucfirst($output) . " file not found: {$file}");
                         return;
                     }
@@ -423,7 +431,7 @@ class PherbConsumer
         $in = [];
         foreach ($pipeline->stages[$stage]['in'] as $name => [$source, $output]) {
             if ($source === 'input') {
-                $in[$name] = $this->inputFile($job, $output);
+                $in[$name] = isset($pipeline->files()[$output]) ? $this->inputFile($job, $output) : $job['inputs'][$output];
             } elseif ($pipeline->runs($source, $job['options'] ?? [])) {
                 $in[$name] = $this->outputFile($job, $source, $output);
             }
@@ -458,9 +466,14 @@ class PherbConsumer
         }
         $this->recordActivity();
         $completed = ($event['status'] ?? '') === 'completed';
+        // The worker looks only for the first file of a stage
+        $missing = !$completed ? [] : array_filter(array_keys(StageTypes::get($stage['uses'])['out']),
+            fn ($output) => !is_file($this->outputFile($job, $stage['stage'], $output)));
 
         if ($stage['state'] === 'stopping') {
             $this->endStop($job, $stage, $completed, $sequence);
+        } elseif ($missing) {
+            $this->failStage($job, $stage, ucfirst($stage['stage']) . ': the program did not write ' . implode(' and ', $missing), true, $sequence);
         } elseif ($completed) {
             $this->logDaemon("[{$jobId}] Stage '{$stage['stage']}' completed");
             $this->finishStage($job, $stage, $sequence);
@@ -856,6 +869,9 @@ class PherbConsumer
             $this->lastCleanupTime = $now;
             $this->removeExpiredJobs();
             $this->removeOrphanedFiles();
+            if ($this->inputDays > 0) {
+                $this->removeOldUploads();
+            }
         }
     }
 
@@ -906,6 +922,18 @@ class PherbConsumer
             $this->logDaemon('Cleanup: removed ' . count($orphans) . ' files of unknown jobs');
         } catch (\UnexpectedValueException $e) {
             $this->logDaemon('Cleanup: ' . $e->getMessage());
+        }
+    }
+
+    private function removeOldUploads(): void
+    {
+        $uploads = new Uploads($this->audioBasePath, [$this->outputPath, ...$this->deliveryFolders]);
+        [$removed, $failed] = $uploads->removeOld(time() - $this->inputDays * 86400, $this->jobStore->listUnfinished(), $this->pipelines);
+        if ($removed) {
+            $this->logDaemon("Cleanup: removed {$removed} uploads older than {$this->inputDays} days");
+        }
+        if ($failed) {
+            $this->logDaemon('Cleanup: cannot remove ' . count($failed) . " old uploads, such as {$failed[0]}");
         }
     }
 

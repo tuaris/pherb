@@ -1,0 +1,12 @@
+{
+  "title": "Narration",
+  "description": "Reads a text aloud and writes subtitles for it. Works for English.",
+  "inputs": { "text": "text" },
+  "stages": [
+    { "id": "script", "uses": "script", "in": { "text": "input.text" } },
+    { "id": "speech", "uses": "speak", "in": { "script": "script.txt" } },
+    { "id": "align", "uses": "align", "in": { "audio": "speech.wav", "transcript": "speech.json" } },
+    { "id": "subtitles", "uses": "subtitles", "in": { "transcript": "speech.json", "words": "align.json" } }
+  ],
+  "results": ["speech.wav", "subtitles.srt", "subtitles.vtt"]
+}

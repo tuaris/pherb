@@ -33,7 +33,7 @@ hosts =
 folders =
 
 [cpu]
-; The stages whisper, pyannote, align and burn run only while their threads together stay within
+; The stages whisper, pyannote, align, speak and burn run only while their threads together stay within
 ; this number. Others wait. On a host that runs all stages, use about two thirds of its
 ; cores, such as 16 of 24: stages become many times slower without enough free cores.
 threads = 8
@@ -52,6 +52,9 @@ retry_delay = 30
 [cleanup]
 ; Delete completed/failed jobs older than this many days
 ttl_days = 7
+; Delete uploads from audio_path after this many days, except those of waiting, running and failed
+; jobs (0 = never). The user of the consumer must be allowed to delete files there.
+input_days = 0
 
 [otlp]
 ; OTLP HTTP endpoint for log telemetry (empty = disabled)

@@ -31,9 +31,9 @@ class JobStore
     /**
      * Create a new job record.
      *
-     * @param array<string, string> $inputs Files in the audio folder by input name, the main one first
+     * @param array<string, string> $inputs Files in the audio folder, or texts, by input name, the main one first
      */
-    public function create(string $id, string $pipeline, array $inputs, array $options, ?string $callbackUrl = null): array
+    public function create(string $id, Pipeline $pipeline, array $inputs, array $options, ?string $callbackUrl = null): array
     {
         $stmt = $this->db->prepare(
             "INSERT INTO jobs (id, pipeline, audio_path, inputs, status, options, callback_url, created_at)
@@ -41,8 +41,8 @@ class JobStore
         );
         $stmt->execute([
             'id' => $id,
-            'pipeline' => $pipeline,
-            'audio_path' => reset($inputs),
+            'pipeline' => $pipeline->name,
+            'audio_path' => array_values($pipeline->files($inputs))[0] ?? '',
             'inputs' => json_encode($inputs),
             'options' => json_encode($options),
             'callback_url' => $callbackUrl,
@@ -253,12 +253,19 @@ class JobStore
         return (float)($row['avg_sec'] ?? 0);
     }
 
+    /** The jobs that still need their inputs, which includes failed ones because they can be retried. */
+    public function listUnfinished(): array
+    {
+        $rows = $this->db->query("SELECT pipeline, audio_path, inputs FROM jobs WHERE status IN ('queued', 'processing', 'failed')")->fetchAll(\PDO::FETCH_ASSOC);
+        return array_map(fn ($row) => ['inputs' => json_decode($row['inputs'] ?? 'null', true)] + $row, $rows);
+    }
+
     /**
      * List recent jobs.
      */
     public function listRecent(int $limit = 50, ?string $status = null): array
     {
-        $sql = "SELECT id, pipeline, audio_path, status, created_at, started_at, completed_at FROM jobs";
+        $sql = "SELECT id, pipeline, NULLIF(audio_path, '') AS audio_path, status, created_at, started_at, completed_at FROM jobs";
         $params = [];
 
         if ($status !== null) {

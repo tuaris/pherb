@@ -74,6 +74,67 @@ final class EngineTest extends TestCase
         $this->assertSame([strlen($srt), 'video/mp4', "/audio/outputs/{$id}.video.mp4"], [$artifacts[0]['size'], $artifacts[2]['type'], $artifacts[2]['url']]);
     }
 
+    public function testTextIsReadAloud(): void
+    {
+        $log = self::$stack->dir . '/narration.runs';
+        $text = "log={$log}\nalign-output={\"words\":[{\"start\":0.1,\"end\":0.4},{\"start\":0.6,\"end\":1.3}]}";
+        $answer = self::$stack->post('/jobs', ['pipeline' => 'narrate', 'text' => $text, 'options' => ['voice' => 'easton', 'pronounce' => ['Pherb' => 'Ferb']]]);
+        $id = $answer['job_id'] ?? $this->fail(json_encode($answer));
+        $this->assertSame('completed', self::$stack->settle($id, 10)['status'], (string)self::$stack->job($id)['error_message']);
+        $this->assertSame(['JOB.speech.wav', 'JOB.subtitles.srt', 'JOB.subtitles.vtt'], $this->files($id));
+        $outputs = self::$stack->dir . '/audio/outputs';
+        $this->assertSame("1\n00:00:00,100 --> 00:00:01,800\nHi Pherb.\n", file_get_contents("{$outputs}/{$id}.subtitles.srt"));
+        $this->assertSame(["{$outputs}/{$id}.script.txt", "{$outputs}/.tmp_{$id}.speech.wav", "{$outputs}/{$id}.speech.json", '8', 'easton', '{"Pherb":"Ferb"}'],
+            file("{$log}.speak", FILE_IGNORE_NEW_LINES));
+        $job = self::$stack->get("/jobs/{$id}");
+        $this->assertSame([null, "/audio/outputs/{$id}.speech.wav"], [$job['audio_path'], $job['result_url']]);
+        $this->assertNull(array_column(self::$stack->get('/jobs')['jobs'], 'audio_path', 'id')[$id]);
+    }
+
+    public function testFailedNarrationIsRetried(): void
+    {
+        $log = self::$stack->dir . '/retold.runs';
+        $id = self::$stack->post('/jobs', ['pipeline' => 'narrate', 'text' => "log={$log}\nspeak=fail-once"])['job_id'];
+        $this->assertSame('failed', self::$stack->settle($id, 10)['status']);
+        $this->assertSame('queued', self::$stack->post("/jobs/{$id}/retry", [])['status'] ?? null);
+        $this->until($id, 'completed');
+        $this->assertSame('{}', file("{$log}.speak", FILE_IGNORE_NEW_LINES)[5]);
+    }
+
+    public function testMissingSecondFileFailsTheStage(): void
+    {
+        $id = self::$stack->post('/jobs', ['pipeline' => 'narrate', 'text' => 'log=' . self::$stack->dir . "/half.runs\nspeak=half"])['job_id'];
+        $job = self::$stack->settle($id, 10);
+        $this->assertSame(['failed', 'Speech: the program did not write json'], [$job['status'], $job['error_message']]);
+    }
+
+    public function testOldUploadsAreRemoved(): void
+    {
+        require_once dirname(__DIR__, 2) . '/system/bootstrap.inc.php';
+        $audio = self::$stack->dir . '/uploads';
+        mkdir("{$audio}/old/delivered", recursive: true);
+        mkdir("{$audio}/outputs");
+        $names = ['old/unused.txt', 'old/failed.txt', '.hidden', 'outputs/result.txt', 'old/delivered/copy.txt', 'done.txt'];
+        foreach ($names as $name) {
+            file_put_contents("{$audio}/{$name}", '');
+        }
+        file_put_contents(self::$stack->dir . '/outside', '');
+        symlink(self::$stack->dir . '/outside', "{$audio}/link");
+        touch("{$audio}/done.txt", 1);
+        $insert = self::$stack->db->prepare('INSERT INTO jobs (id, pipeline, audio_path, inputs, status, created_at) VALUES (?, ?, ?, ?, ?, NOW())');
+        $jobs = [['caption', './old//failed.txt', '{"video":"./old//failed.txt"}', 'failed'], ['transcribe', 'done.txt', '{"audio":"done.txt"}', 'completed'], ['narrate', '', '{"text":"done.txt"}', 'failed']];
+        foreach ($jobs as $n => $job) {
+            $insert->execute(["pherb_uploads{$n}", ...$job]);
+        }
+        $uploads = new Pherb\Uploads($audio, ["{$audio}/outputs", "{$audio}/old/delivered", '/nowhere']);
+        $remove = fn (int $before) => $uploads->removeOld($before, (new Pherb\JobStore(self::$stack->db))->listUnfinished(), Pherb\Pipeline::loadAll(dirname(__DIR__, 2) . '/pipelines'));
+        $this->assertSame([0, []], $remove(time() - 60), 'a new file with an old date');
+        $this->assertSame([2, []], $remove(time() + 60));
+        clearstatcache();
+        $left = array_values(array_filter([...$names, 'link'], fn ($name) => file_exists("{$audio}/{$name}")));
+        $this->assertSame(['old/failed.txt', '.hidden', 'outputs/result.txt', 'old/delivered/copy.txt', 'link'], $left);
+    }
+
     public function testUnreadableSizeFailsTheJob(): void
     {
         $id = $this->submit('odd', "picture=broken\n" . self::WHISPER, ['pipeline' => 'caption']);
@@ -98,6 +159,14 @@ final class EngineTest extends TestCase
             "Invalid option 'format'" => [$caption + ['options' => ['format' => 'srt']], $caption + ['format' => 'srt']],
             'Invalid size' => [$caption + ['options' => ['size' => 'huge']], $caption + ['options' => ['size' => true]]],
             'Invalid highlight' => [$caption + ['options' => ['highlight' => 'yes']]],
+            'Missing required field: text' => [['pipeline' => 'narrate'], ['pipeline' => 'narrate', 'text' => '']],
+            'Invalid text' => [['pipeline' => 'narrate', 'text' => ' ... '], ['pipeline' => 'narrate', 'text' => ['x']], ['pipeline' => 'narrate', 'text' => str_repeat('a', 50001)]],
+            'Invalid voice' => [['pipeline' => 'narrate', 'text' => 'a', 'options' => ['voice' => '../x']]],
+            'Invalid pronounce' => [
+                ['pipeline' => 'narrate', 'text' => 'a', 'options' => ['pronounce' => 'x']], ['pipeline' => 'narrate', 'text' => 'a', 'options' => ['pronounce' => [['x']]]],
+                ['pipeline' => 'narrate', 'text' => 'a', 'options' => ['pronounce' => ['two words' => 'x']]],
+            ],
+            "Invalid option 'model'" => [['pipeline' => 'narrate', 'text' => 'a', 'model' => 'medium.en']],
             'Alignment works only' => [$caption + ['options' => ['model' => 'medium', 'language' => 'es']]],
         ] as $reason => $jobs) {
             foreach ($jobs as $job) {
@@ -106,7 +175,7 @@ final class EngineTest extends TestCase
             }
         }
         $this->assertSame(0, (int)self::$stack->db->query('SELECT COUNT(*) FROM jobs')->fetchColumn());
-        $this->assertSame(['caption', 'transcribe'], array_column(self::$stack->get('/pipelines')['pipelines'], 'name'));
+        $this->assertSame(['caption', 'narrate', 'transcribe'], array_column(self::$stack->get('/pipelines')['pipelines'], 'name'));
     }
 
     public function testRunningJobIsCancelled(): void

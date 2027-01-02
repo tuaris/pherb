@@ -61,7 +61,7 @@ paths:
                   type: object
                   description: >-
                     The files to work on by input name, such as `audio` for `transcribe` and `video` for `caption`.
-                    Each is a path in the audio folder, relative to it.
+                    Each is a path in the audio folder, relative to it. The input `text` of `narrate` is the text itself.
                   additionalProperties:
                     type: string
                   example: {video: talk.mp4}
@@ -69,11 +69,16 @@ paths:
                   type: string
                   description: Short for `inputs.audio`
                   example: meeting-2026-05-19.wav
+                text:
+                  type: string
+                  maxLength: 50000
+                  description: >-
+                    Short for `inputs.text`, the English text that `narrate` reads aloud. A blank line makes a longer pause.
                 options:
                   type: object
                   description: >-
-                    `caption` takes `position`, `size`, `highlight`, `model`, `models_dir`, `language`, `prompt` and
-                    `threads`, and refuses others. `transcribe` uses all but the first three.
+                    `narrate` takes `voice` and `pronounce`, and refuses others. `caption` takes `position`, `size`, `highlight`, `model`, `models_dir`, `language`, `prompt` and
+                    `threads`, and refuses others. `transcribe` uses all but `voice`, `pronounce`, `position`, `size` and `highlight`.
                   properties:
                     model:
                       type: string
@@ -128,6 +133,17 @@ paths:
                       type: boolean
                       default: false
                       description: Show the word that is being said in another color
+                    voice:
+                      type: string
+                      default: default
+                      description: Name of a voice on the server, in small letters
+                    pronounce:
+                      type: object
+                      maxProperties: 100
+                      description: How to say words of the text. The subtitles keep them as written.
+                      additionalProperties:
+                        type: string
+                      example: {Pherb: Ferb}
                     delivery:
                       type: object
                       required: [method]
@@ -348,7 +364,7 @@ paths:
                           type: string
                         inputs:
                           type: object
-                          description: Kind of file by input name
+                          description: Kind of file by input name, or `text`
                           additionalProperties:
                             type: string
                         results:
@@ -378,6 +394,8 @@ components:
           type: string
         audio_path:
           type: string
+          nullable: true
+          description: The first input file. Null if the job has none.
         status:
           type: string
         created_at:
@@ -424,6 +442,8 @@ components:
                 description: Percent, while the stage runs and its program reports it
         audio_path:
           type: string
+          nullable: true
+          description: The first input file. Null if the job has none.
         created_at:
           type: string
           format: date-time

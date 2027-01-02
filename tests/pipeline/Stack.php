@@ -11,7 +11,7 @@ final class Stack
 {
     public const ACK_WAIT_S = 3;
     public const TIME_LIMIT_S = 8;
-    public const STAGES = ['convert', 'whisper', 'pyannote', 'align', 'deliver', 'burn'];
+    public const STAGES = ['convert', 'whisper', 'pyannote', 'align', 'deliver', 'burn', 'speak'];
 
     /** USE_PHP of www/pherb-consumer and www/pherb-api, without json, which is always there */
     private const CONSUMER_EXTENSIONS = ['curl', 'pcntl', 'pdo', 'pdo_mysql', 'posix'];

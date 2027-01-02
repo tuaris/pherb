@@ -6,6 +6,7 @@ A self-hosted media pipeline for speech and video. Pherb runs each job through t
 |---|---|---|
 | `transcribe` | A recording | Transcript with speakers and word times, as JSON, SRT or WebVTT |
 | `caption` | A video with English speech | The video with captions in its picture, and the captions as SRT and WebVTT |
+| `narrate` | An English text | The text read aloud as WAV, and subtitles as SRT and WebVTT |
 
 ## Architecture
 
@@ -17,6 +18,7 @@ Client → WebDAV (upload) → POST /api/v1/jobs → NATS JetStream
          transcribe:  convert → whisper ─┬→ align ─┬→ finalize → deliver
                               → pyannote ┴─────────┘
          caption:     extract → whisper → align → captions → video
+         narrate:     script → speech → align → subtitles
 ```
 
 The files in `pipelines/` define which stages a pipeline has and what each one reads. The stage types are in `classes/Pherb/StageTypes.class.php`. Quick ones run in the consumer. The others run on a generic `pherb-worker` (Zig), which can be deployed in separate jails, or on other hosts that reach NATS and the shared audio folder. A worker takes messages from NATS, runs its configured command, and reports back.
@@ -26,7 +28,7 @@ The files in `pipelines/` define which stages a pipeline has and what each one r
 - **pherb-consumer** (PHP): runs the pipelines. It owns all paths and decides when a stage starts.
 - **pherb-worker** (Zig): runs one command for one stage type, set in `worker.conf`.
 - **pherb-api** (PHP): REST API to submit, follow, cancel and retry jobs.
-- **examples/**: scripts for the stages that need one: diarization, alignment and delivery.
+- **examples/**: scripts for the stages that need one: diarization, alignment, speech and delivery.
 
 ## Requirements
 
@@ -36,7 +38,8 @@ The files in `pipelines/` define which stages a pipeline has and what each one r
 - ffmpeg, for captions with libass, x264 and the font Noto Sans
 - whisper.cpp (for transcription stage)
 - pyannote.audio + PyTorch (for diarization stage)
-- torchaudio (for the alignment stage, which `caption` needs)
+- torchaudio (for the alignment stage, which `caption` and `narrate` need)
+- [ptts](https://github.com/gradium-ai/xn-ptts) with the model Phonon 31M (for the speech stage of `narrate`)
 
 ## Quick Start
 
@@ -70,6 +73,14 @@ curl -X POST http://localhost/api/v1/jobs \
   -d '{"pipeline": "caption", "inputs": {"video": "talk.mp4"}, "options": {"highlight": true}}'
 ```
 
+To read a text aloud:
+
+```sh
+curl -X POST http://localhost/api/v1/jobs \
+  -H 'Content-Type: application/json' \
+  -d '{"pipeline": "narrate", "text": "Pherb reads this aloud.", "options": {"pronounce": {"Pherb": "Ferb"}}}'
+```
+
 ## API Endpoints
 
 | Method | Path | Description |
@@ -94,6 +105,8 @@ curl -X POST http://localhost/api/v1/jobs \
 The API refuses a job whose options cannot work. With `callback_url`, Pherb reports when the job is completed, failed or cancelled. The hosts it may name are in `settings.ini`, and so are the folders that `delivery` may copy to. Both lists are empty at first.
 
 The pipeline `caption` has its own options: **position** (`bottom`, `top`, `middle`), **size** (`small`, `medium`, `large`) and **highlight** (the spoken word in color). Of the others it takes `model`, `models_dir`, `language`, `prompt` and `threads`. Names that Whisper should spell correctly belong in `prompt`.
+
+The pipeline `narrate` takes up to 50,000 characters, about an hour of speech. A blank line makes a longer pause. Its options are **voice**, the name of a voice on the server, and **pronounce**, which gives words another pronunciation and leaves the subtitles as written.
 
 The API refuses requests that a browser sends from a website, unless `settings.ini` lists the website.
 

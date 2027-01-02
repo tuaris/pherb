@@ -18,6 +18,7 @@ require_once __DIR__ . '/../system/bootstrap.inc.php';
 use Enchilada\Config\IniConfig;
 use Pherb\JobLimits;
 use Pherb\JobStore;
+use Pherb\Narration;
 use Pherb\Pipeline;
 use Pherb\StageStore;
 use Pherb\StageTypes;
@@ -204,12 +205,20 @@ $api->post('/jobs', function($req, $res) use ($jobStore, $pipelines, $natsHost, 
     }
 
     $callbackUrl = $body['callback_url'] ?? null;
-    $problem = StageTypes::optionsProblem($pipeline, $options) ?? $limits->problem($inputs, $options, $callbackUrl);
+    $files = $pipeline->files($inputs);
+    foreach (array_diff_key($inputs, $files) as $input => $text) {
+        $problem = Narration::textProblem($text);
+        if ($problem !== null) {
+            $res->error("Invalid {$input}: {$problem}", 400);
+            return;
+        }
+    }
+    $problem = StageTypes::optionsProblem($pipeline, $options) ?? $limits->problem($files, $options, $callbackUrl);
     if ($problem !== null) {
         $res->error($problem, 400);
         return;
     }
-    foreach ($inputs as $input => $file) {
+    foreach ($files as $input => $file) {
         $path = $audioBasePath . '/' . ltrim($file, '/');
         if (!file_exists($path)) {
             $res->error(ucfirst($input) . " file not found: {$file}", 404);
@@ -225,7 +234,7 @@ $api->post('/jobs', function($req, $res) use ($jobStore, $pipelines, $natsHost, 
 
     // Create job record
     $jobId = JobStore::generateId();
-    $job = $jobStore->create($jobId, $name, $inputs, $options, $callbackUrl);
+    $job = $jobStore->create($jobId, $pipeline, $inputs, $options, $callbackUrl);
 
     $published = pherb_publish_job($natsHost, (int)$natsPort, $jobStore->get($jobId));
 
@@ -256,7 +265,7 @@ $api->get('/jobs/{id}', function($req, $res) use ($jobStore, $stages) {
             fn ($stage) => ['stage' => $stage['stage'], 'state' => $stage['state'], 'progress' => $stage['progress'] === null ? null : (int)$stage['progress']],
             array_values($stages->of($id))
         ),
-        'audio_path' => $job['audio_path'],
+        'audio_path' => $job['audio_path'] ?: null,
         'created_at' => $job['created_at'],
         'started_at' => $job['started_at'],
         'completed_at' => $job['completed_at'],
@@ -297,7 +306,7 @@ $api->post('/jobs/{id}/retry', function($req, $res) use ($jobStore, $pipelines, 
     $options = $job['options'] ?? [];
     $pipeline = $pipelines[$job['pipeline']] ?? null;
     $problem = $pipeline === null ? "Unknown pipeline: {$job['pipeline']}"
-        : StageTypes::optionsProblem($pipeline, $options) ?? $limits->problem($job['inputs'] ?? ['audio' => $job['audio_path']], $options, $job['callback_url']);
+        : StageTypes::optionsProblem($pipeline, $options) ?? $limits->problem($pipeline->files($job['inputs'] ?? ['audio' => $job['audio_path']]), $options, $job['callback_url']);
     if ($problem !== null) {
         $res->error($problem, 400);
         return;

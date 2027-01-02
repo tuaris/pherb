@@ -11,6 +11,7 @@ final class StageTypes
 {
     /**
      *   in, optional  Inputs by name, with the kind of file each one takes
+     *                 The kind "text" is a text that the job was given, which only types marked "here" can take
      *   out           Outputs by name, with their kind. The name is the extension of the file.
      *   worker        The type whose workers run it, if that is another one
      *   heavy         Uses many threads for a long time, so it waits for the CPU budget
@@ -32,6 +33,13 @@ final class StageTypes
         'captions' => [
             'in' => ['transcript' => 'transcript', 'picture' => 'picture'], 'optional' => ['words' => 'words'],
             'out' => ['srt' => 'subtitles', 'vtt' => 'subtitles', 'ass' => 'styled captions'], 'here' => true,
+        ],
+        'script' => ['in' => ['text' => 'text'], 'out' => ['txt' => 'script'], 'here' => true],
+        // The transcript has the words of the script with estimated times
+        'speak' => ['in' => ['script' => 'script'], 'out' => ['wav' => 'sound', 'json' => 'transcript'], 'heavy' => true],
+        'subtitles' => [
+            'in' => ['transcript' => 'transcript'], 'optional' => ['words' => 'words'],
+            'out' => ['srt' => 'subtitles', 'vtt' => 'subtitles'], 'here' => true,
         ],
         'burn' => ['in' => ['video' => 'video', 'captions' => 'styled captions', 'audio' => 'sound'], 'out' => ['mp4' => 'video'], 'heavy' => true],
     ];
@@ -74,6 +82,9 @@ final class StageTypes
     /** Why a job of a pipeline cannot have these options, or null if it can. */
     public static function optionsProblem(Pipeline $pipeline, array $options): ?string
     {
+        if ($pipeline->uses('speak')) {
+            return Narration::problem($options);
+        }
         if (!$pipeline->uses('captions')) {
             return JobOptions::problem($options);
         }
@@ -120,6 +131,11 @@ final class StageTypes
             case 'align':
                 return ['output_path' => $out['json'], 'args' => [$in['audio'], $out['json'], (string)$threads, $in['transcript']],
                     'progress' => ['key' => 'progress =', 'total' => 100]];
+            case 'speak':
+                return ['output_path' => $out['wav'], 'post_rename' => self::partialPath($out['wav']), 'args' => [
+                    $in['script'], self::partialPath($out['wav']), $out['json'], (string)$threads,
+                    $options['voice'] ?? '', json_encode((object)($options['pronounce'] ?? []), JSON_THROW_ON_ERROR),
+                ], 'progress' => ['key' => 'progress =', 'total' => 100]];
             case 'deliver':
                 return ['output_path' => $in['result'], 'args' => [$in['result'], json_encode($options['delivery'])]];
             case 'burn':
@@ -140,7 +156,7 @@ final class StageTypes
     /**
      * Run a stage that needs no worker.
      *
-     * @param array $in  Paths of the inputs by name, without those of stages that were skipped
+     * @param array $in  Paths of the inputs by name, or the text itself, without those of stages that were skipped
      * @param array $out Paths of the outputs by name
      * @return array Telemetry attributes of the result
      * @throws \RuntimeException if the job cannot go on
@@ -150,6 +166,8 @@ final class StageTypes
         return match ($type) {
             'transcript' => self::writeTranscript($job, $in, $out['result']),
             'captions' => self::writeCaptions($job, $in, $out),
+            'script' => self::writeScript($in['text'], $out['txt']),
+            'subtitles' => self::writeSubtitles($in, $out),
             default => throw new \LogicException("The type {$type} needs a worker"),
         };
     }
@@ -194,6 +212,21 @@ final class StageTypes
         self::write($out['vtt'], $captions->toVtt());
         self::write($out['ass'], $captions->toAss());
         return ['job.model' => $job['options']['model'] ?? JobOptions::DEFAULT_MODEL];
+    }
+
+    private static function writeScript(string $text, string $path): array
+    {
+        self::write($path, $text);
+        return [];
+    }
+
+    /** Subtitles of a recording without a picture, in the shape for a wide one. */
+    private static function writeSubtitles(array $in, array $out): array
+    {
+        $captions = Captions::fromTranscript(Transcript::read($in['transcript'], $in['words'] ?? null), [], 1920, 1080);
+        self::write($out['srt'], $captions->toSrt());
+        self::write($out['vtt'], $captions->toVtt());
+        return [];
     }
 
     /** Write a file so that it is never seen incomplete. */

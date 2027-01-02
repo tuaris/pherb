@@ -16,6 +16,7 @@ fi
 case $stage in
 convert) in=$4; for out in "$@"; do :; done ;;
 whisper) in=$4; out=$9.json; threads=$6 ;;
+speak) in=$1; out=$2; transcript=$3; threads=$4 ;;
 burn) in=$9; for out in "$@"; do :; done ;;
 *) in=$1; out=$2; threads=$3 ;;
 esac
@@ -51,6 +52,10 @@ convert)
 	cat "$in" > "$out" ;;
 burn) cat "$in" > "$out" ;;
 whisper) echo '{"transcription":[{"offsets":{"from":0,"to":900},"text":" hello","tokens":[{"text":" hello","p":0.9,"offsets":{"from":0,"to":900}}]}]}' > "$out" ;;
+speak)
+	cat "$in" > "$out"
+	grep -q '^speak=half' "$in" ||
+	echo '{"transcription":[{"offsets":{"from":0,"to":1400},"text":" Hi Pherb.","tokens":[{"text":" Hi","p":1,"offsets":{"from":0,"to":500}},{"text":" Pherb.","p":1,"offsets":{"from":500,"to":1400}}]}]}' > "$transcript" ;;
 pyannote) echo '{"segments":[{"start":0,"end":1,"speaker":"SPEAKER_00"}]}' > "$out" ;;
 align) echo '{"words":[{"word":"hello","start":0.25,"end":0.5}]}' > "$out" ;;
 esac

@@ -60,7 +60,7 @@ final class Pipeline
         $inputs = $data['inputs'] ?? null;
         self::require(is_array($inputs) && $inputs !== [], 'inputs are missing');
         foreach ($inputs as $input => $kind) {
-            self::require(preg_match(self::NAME, (string)$input) === 1 && in_array($kind, ['media', 'video'], true), "invalid input '{$input}'");
+            self::require(preg_match(self::NAME, (string)$input) === 1 && in_array($kind, ['media', 'video', 'text'], true), "invalid input '{$input}'");
         }
         self::require(is_array($data['stages'] ?? null) && $data['stages'] !== [], 'stages are missing');
         $stages = [];
@@ -115,6 +115,16 @@ final class Pipeline
         $missing = array_diff_key($type['in'], $in);
         self::require($missing === [], "stage '{$id}' lacks the input '" . array_key_first($missing) . "'");
         return ['uses' => $uses, 'in' => $in, 'option' => $condition['option'] ?? null, 'default' => $condition['default'] ?? false];
+    }
+
+    /**
+     * The inputs of a job that are files. Those of the kind "text" are the text itself.
+     *
+     * @param array|null $inputs Inputs by name
+     */
+    public function files(?array $inputs = null): array
+    {
+        return array_diff_key($inputs ?? $this->inputs, array_filter($this->inputs, fn ($kind) => $kind === 'text'));
     }
 
     /** Whether a stage runs for a job with these options. */

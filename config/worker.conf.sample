@@ -67,6 +67,12 @@ nats_url = nats://127.0.0.1:4222
 #   command = /usr/local/bin/ffmpeg
 #   ack_wait = 300
 #
+# Reading a script aloud. The folder holds the model Phonon 31M, see doc/DEPLOYMENT.md:
+#   subject = pherb.stage.speak
+#   consumer = pherb-stage-speak
+#   command = /usr/local/bin/python3.12 /usr/local/libexec/pherb/pherb-speak.py /models/phonon
+#   ack_wait = 300
+#
 # Delivery:
 #   subject = pherb.stage.deliver
 #   consumer = pherb-stage-deliver

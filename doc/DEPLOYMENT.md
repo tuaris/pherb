@@ -22,7 +22,7 @@ The consumer reads the pipelines from its folder `pipelines/` and refuses to sta
 A definition names the stages, their type, and which output each one reads. It cannot name a
 program: that is set in the `worker.conf` of the worker.
 
-When the inputs of a stage are ready, the consumer runs it itself (`transcript`, `captions`) or sends it
+When the inputs of a stage are ready, the consumer runs it itself (`transcript`, `captions`, `script`, `subtitles`) or sends it
 to the subject of its type. Workers of the same type compete for the messages. Each worker runs one
 stage at a time and reports the end, which lets the consumer start the next ones.
 
@@ -38,6 +38,7 @@ stage at a time and reports the end, which lets the consumer start the next ones
 | whisper | pherb-worker + whisper-cli + models | /data/audio (rw) |
 | pyannote | pherb-worker + pyannote (Python) | /data/audio (rw) |
 | wav2vec2 | pherb-worker + wav2vec2 (Python) | /data/audio (rw) |
+| tts | pherb-worker + ptts + model Phonon 31M | /data/audio (rw) |
 
 Workers on other hosts need the audio folder under the same path, for example over NFS, and a
 NATS server that they can reach. Pherb uses neither a password nor TLS for NATS, so let it listen
@@ -57,6 +58,7 @@ stage runs again if its worker dies or is stopped while the command runs.
 | `pherb.stage.pyannote` | Consumer → pyannote workers |
 | `pherb.stage.align` | Consumer → alignment workers |
 | `pherb.stage.burn` | Consumer → workers that write captions into a video |
+| `pherb.stage.speak` | Consumer → workers that read a script aloud |
 | `pherb.stage.deliver` | Consumer → delivery workers (optional) |
 | `pherb.pipeline.completed` | Worker → consumer: stage completion/failure |
 | `pherb.control.stop` | Consumer → all workers: end a stage. Not stored, repeated until the stage has ended |
@@ -72,6 +74,7 @@ stage runs again if its worker dies or is stopped while the command runs.
 | `pherb-stage-pyannote` | `pherb.stage.pyannote` | 300s | Pyannote workers compete |
 | `pherb-stage-align` | `pherb.stage.align` | 300s | Alignment workers compete |
 | `pherb-stage-burn` | `pherb.stage.burn` | 300s | Caption workers compete |
+| `pherb-stage-speak` | `pherb.stage.speak` | 300s | Speech workers compete |
 | `pherb-stage-deliver` | `pherb.stage.deliver` | 120s | Delivery workers compete |
 | `pherb-pipeline` | `pherb.pipeline.completed` | 30s | Orchestrator processes completions |
 
@@ -146,7 +149,7 @@ address. Without this, any website could start or cancel jobs through the browse
 
 ## CPU budget
 
-The stages `whisper`, `pyannote`, `align` and `burn` use many threads for a long time, and slow each other
+The stages `whisper`, `pyannote`, `align`, `speak` and `burn` use many threads for a long time, and slow each other
 down many times over when they compete for cores. The consumer therefore sends such a stage only
 while the threads of all running ones stay within `[cpu] threads` of `settings.ini`. With the default
 `stage_threads = 0`, each gets the whole budget and one runs at a time. This is the fastest for a single
@@ -159,7 +162,7 @@ job. Keep `threads` a few below the number of cores, because other programs need
 - A stage that no worker takes within `[recovery] interval` seconds stops counting, so a worker that
   is down does not hold up other jobs. When it returns, its stage can exceed the budget once.
 - Stages get their number as an argument: `-t` for `whisper-cli`, `-threads` for `ffmpeg`, the third argument for
-  `pherb-diarize.py` and `pherb-align.py`. Older copies of these scripts ignore it and use every core.
+  `pherb-diarize.py` and `pherb-align.py`, the fourth of the message for `pherb-speak.py`. Older copies of these scripts ignore it and use every core.
 - With workers on several hosts, set `threads` to the sum of the hosts and `stage_threads` to the
   share of one.
 
@@ -179,6 +182,11 @@ ZFS dataset `models/audio` mounted at `/data/audio` (lz4 compression):
 /data/audio/              uploaded files
 /data/audio/outputs/      stage outputs + final results
 ```
+
+Uploads stay until somebody deletes them. With `[cleanup] input_days`, the consumer deletes those that arrived
+more than that many days ago, except the files of waiting, running and failed jobs. Hidden files, links, and the
+folders for results and deliveries stay. The user of the consumer, `pherb`, needs write access to the folders
+with uploads, otherwise the log names a file that could not be removed.
 
 nullfs-mounted into all worker jails (rw) and webdav (rw).
 
@@ -214,6 +222,22 @@ consumer = pherb-stage-pyannote
 command = /usr/local/bin/python3.11 /usr/local/libexec/pherb/pherb-diarize.py
 ack_wait = 300
 ```
+
+### Speech
+
+The worker for `speak` needs the packages `ptts` and `pherb-speak`, and a folder with the model. Model and voices are
+under the Apache 2.0 license, and work without a network connection once they are there:
+
+```sh
+mkdir -p /models/phonon/voices && cd /models/phonon
+for f in config.json tokenizer.json model.q8.gguf default-voice.safetensors; do
+  fetch https://huggingface.co/gradium/phonon-31m-en/resolve/main/$f
+done
+```
+
+A job that names no voice gets the default one. More voices come from
+[phonon-voices](https://huggingface.co/gradium/phonon-voices): save the file of a voice as `voices/NAME.safetensors`, in
+small letters, and jobs can use `"voice": "NAME"`. The program speaks several pieces of a script at once, 2 threads each.
 
 ## RC Services
 
@@ -327,6 +351,11 @@ update the table `job_stages`. Before you start 0.8, remove the stages of the jo
 ```sql
 DELETE s FROM job_stages s JOIN jobs j ON j.id = s.job_id WHERE j.status IN ('queued', 'processing', 'failed');
 ```
+
+## Upgrading from 0.9 to 0.10
+
+Only the `pherb` jail must change. `narrate` also needs a worker for `speak`; without one, its jobs wait. To go back,
+cancel the jobs of `narrate` and install the old packages. The database is the same.
 
 ## Tests
 
