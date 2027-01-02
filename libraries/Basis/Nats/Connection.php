@@ -285,25 +285,17 @@ class Connection
         }
     }
 
+    /** Read exactly $length bytes, which can arrive in several pieces. */
     protected function getPayload(int $length): string
     {
         $payload = '';
-        $iteration = 0;
-        while (strlen($payload) < $length) {
-            $payloadLine = stream_get_line($this->socket, $length, '');
-            if (!$payloadLine) {
-                if ($iteration > 16) {
-                    break;
-                }
-                $this->config->delay($iteration++);
-                continue;
+        while (($missing = $length - strlen($payload)) > 0) {
+            // Waits for the next piece as long as setTimeout() allows
+            $piece = fread($this->socket, $missing);
+            if ($piece === false || $piece === '') {
+                throw new LogicException('Incomplete payload: ' . strlen($payload) . "/{$length} bytes");
             }
-            if (strlen($payloadLine) !== $length) {
-                $this->logger?->debug(
-                    'got ' . strlen($payloadLine) . '/' . $length . ': ' . $payloadLine
-                );
-            }
-            $payload .= $payloadLine;
+            $payload .= $piece;
         }
         return $payload;
     }
