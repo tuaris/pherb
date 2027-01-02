@@ -306,10 +306,10 @@ To go back, stop everything, reinstall the 0.5 packages and restore the old `wor
 
 1. Wait until no job runs, then stop the API, the consumer and the workers.
 2. Upgrade the packages. They create the user `pherb` in each worker jail.
-3. Move the models of each Python jail. A service that was started by root at boot has them in `/.cache`, one
+3. Copy the models of each Python jail. A service that was started by root at boot has them in `/.cache`, one
    that was started in a root shell in `/root/.cache`:
    ```sh
-   install -d -o pherb -m 750 /var/db/pherb && mv /.cache /var/db/pherb/.cache && chown -R pherb /var/db/pherb
+   install -d -o pherb -m 750 /var/db/pherb && cp -Rp /.cache /var/db/pherb/ && chown -R pherb /var/db/pherb
    ```
 4. In the `ffmpeg` jail, install the font (`x11-fonts/noto-sans`), copy `worker.conf` to `worker-convert.conf`, write
    `worker-burn.conf` and set `pherb_worker_profiles`. Change the process files in Monit.
@@ -318,8 +318,15 @@ To go back, stop everything, reinstall the 0.5 packages and restore the old `wor
 
 Unfinished jobs of 0.8 continue at their stage.
 
+Keep the old copy of the models while you may go back.
+
 To go back, cancel jobs of pipelines other than `transcribe` and wait until no job runs. Stop everything, install the
-old packages, set `pherb_worker_profiles` and the models back, and start again. 0.8 works with the changed database.
+old packages, remove `pherb_worker_profiles`, and start again. 0.8 works with the changed database, but does not
+update the table `job_stages`. Before you start 0.8, remove the stages of the jobs it may work on:
+
+```sql
+DELETE s FROM job_stages s JOIN jobs j ON j.id = s.job_id WHERE j.status IN ('queued', 'processing', 'failed');
+```
 
 ## Tests
 
