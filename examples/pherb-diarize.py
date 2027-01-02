@@ -52,7 +52,8 @@ def report_progress(step, _, file=None, total=None, completed=None):
     """pyannote calls this. Finding out who a voice belongs to takes most of the time."""
     first, share = {"segmentation": (0, 25), "embeddings": (25, 70)}.get(step, (0, 0))
     if share and total:
-        print(f"progress = {int(first + share * completed / total)}%", flush=True)
+        # pyannote counts whole batches, so the last one can go beyond the total
+        print(f"progress = {int(first + share * min(1, completed / total))}%", flush=True)
 
 
 def main():

@@ -55,7 +55,7 @@ class Step(unittest.TestCase):
 
 class Progress(unittest.TestCase):
     def test_progress_only_grows(self):
-        calls = [("segmentation", 0, 4), ("segmentation", 4, 4), ("segmentation", None, None), ("speaker_counting", None, None),
+        calls = [("segmentation", 0, 4), ("segmentation", 5, 4), ("segmentation", None, None), ("speaker_counting", None, None),
                  ("embeddings", 0, 2), ("embeddings", 1, 2), ("embeddings", 2, 2), ("discrete_diarization", None, None)]
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
